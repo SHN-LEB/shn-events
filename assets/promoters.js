@@ -449,12 +449,14 @@
     load();
   }
 
+  /* $1,234.50: always two decimals (payslips) */
+  function usd2(v) { return '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function fmtDate(d) {
     var x = new Date(d + 'T12:00:00');
     return isNaN(x) ? d : x.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
   }
   function slipTable(ps, print) {
-    var m = print ? function (v) { return '$' + Number(v).toFixed(2); } : S.money;
+    var m = print ? usd2 : S.money;
     var h = function (v) { return Number(v).toFixed(2); };
     var cls = print ? 'slip' : 'tbl ps-tbl';
     return '<table class="' + cls + '"><thead><tr><th>Day</th><th>Time in</th><th>Time out</th><th class="num">Hours</th><th class="num">Day cost</th>' +
@@ -480,7 +482,7 @@
     if (btn) btn.disabled = true;
     drawSlip(ps).then(function (blob) {
       var name = 'SHN LEB payslip - ' + ps.promoter.name + '.png';
-      var text = 'SHN LEB · ' + ps.project + '\nPayslip ' + ps.promoter.name + (slipPeriod(ps) ? ' · ' + slipPeriod(ps) : '') + '\nTotal pay: $' + ps.totals.total.toFixed(2);
+      var text = 'SHN LEB · ' + ps.project + '\nPayslip ' + ps.promoter.name + (slipPeriod(ps) ? ' · ' + slipPeriod(ps) : '') + '\nTotal pay: ' + usd2(ps.totals.total);
       var file = null;
       try { file = new File([blob], name, { type: 'image/png' }); } catch (e) { file = null; }
       if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -531,7 +533,7 @@
       x.fillText('Payslip · ' + ps.project, W - pad, 66); x.fillText(slipPeriod(ps), W - pad, 104); x.textAlign = 'left';
       x.fillStyle = '#7a736d'; x.font = '24px ' + F; x.fillText('Pay: ' + rateText(ps.promoter), pad, 244);
       var y = 280;
-      var money2 = function (v) { return '$' + Number(v).toFixed(2); };
+      var money2 = usd2;
       var drawRow = function (vals, opts) {
         var cx = pad;
         if (opts.bg) { x.fillStyle = opts.bg; x.fillRect(pad - 12, y, W - 2 * pad + 24, rowH); }
@@ -548,12 +550,12 @@
       };
       drawRow(cols.map(function (cc) { return cc[0]; }), { bg: '#ece5db', color: '#5e5852', size: 22, bold: true });
       ps.rows.forEach(function (d, i) {
-        drawRow([fmtDate(d.date), d.timeIn || '–', d.timeOut || (d.open ? 'not out' : '–'), d.hours.toFixed(2), money2(d.hourCost), d.units, money2(d.commission), money2(d.total)],
+        drawRow([fmtDate(d.date), d.timeIn || '–', d.timeOut || (d.open ? 'not out' : '–'), d.hours.toFixed(2), money2(d.hourCost), S.num(d.units), money2(d.commission), money2(d.total)],
           { bg: i % 2 ? '#fbf8f4' : '#fff', boldLast: true, colors: { 2: d.timeOut ? null : '#b42318' } });
       });
       x.fillStyle = '#231F20'; x.fillRect(pad - 12, y, W - 2 * pad + 24, 3);
       var t = ps.totals;
-      drawRow(['Total · ' + t.days + (t.days === 1 ? ' day' : ' days'), '', '', t.hours.toFixed(2), money2(t.hourCost), t.units, money2(t.commission), money2(t.total)],
+      drawRow(['Total · ' + t.days + (t.days === 1 ? ' day' : ' days'), '', '', t.hours.toFixed(2), money2(t.hourCost), S.num(t.units), money2(t.commission), money2(t.total)],
         { bg: '#fff', bold: true, colors: { 7: '#EB5C24' } });
       y += 50;
       x.fillStyle = '#231F20'; x.font = '30px ' + F; x.fillText('Total pay', pad, y);
@@ -577,7 +579,7 @@
       '.pay{margin-top:16px;font-size:15px}.pay b{font-size:20px;color:#EB5C24}@media print{body{margin:12mm}button{display:none}}</style></head><body>' +
       '<div class="head"><div><div class="sub">SHN LEB · ' + (ps.footer === 'SHN LEB Events' ? 'Staff' : 'Promoter') + ' payslip</div><h1>' + S.esc(ps.promoter.name) + '</h1><div class="sub">' + S.esc(ps.project) + (period ? ' · ' + S.esc(period) : '') + '</div></div><img src="' + logo + '" alt="SHN"></div>' +
       '<p class="sub">Pay: ' + S.esc(rateText(ps.promoter)) + '</p>' + slipTable(ps, true) +
-      '<p class="pay">Total pay: <b>$' + ps.totals.total.toFixed(2) + '</b></p>' +
+      '<p class="pay">Total pay: <b>' + usd2(ps.totals.total) + '</b></p>' +
       '<p class="sub" style="margin-top:24px">Made ' + S.esc(new Date().toLocaleString('en-GB')) + '</p>' +
       '<button onclick="print()" style="margin-top:10px;padding:10px 16px">Print / save as PDF</button></body></html>';
     w.document.open(); w.document.write(html); w.document.close();

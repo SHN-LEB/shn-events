@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.21.0';
+  var APP_VERSION = '1.22.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -121,6 +121,8 @@
     return { key: 'live', label: 'Live' };
   }
   function num(n) { return Number(n || 0).toLocaleString('en-US'); }
+  /* a number for a text box: thousands commas, '' when empty */
+  function numIn(v) { return v === '' || v == null || isNaN(Number(v)) ? '' : Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }); }
   function money(n) { n = Number(n || 0); return '$' + n.toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
 
   var toastTimer;
@@ -787,13 +789,14 @@
         info.targets.map(function (t, i) {
           return '<tr><td>' + (t.key ? '<b>' + esc(t.label) + '</b>' + (TARGET_HINT[t.key] ? '<div class="pref">' + esc(TARGET_HINT[t.key]) + '</div>' : '')
             : '<input class="input" data-tl="' + i + '" placeholder="Objective" value="' + esc(t.label) + '">') + '</td>' +
-            '<td class="num"><input class="input tg-num" data-tt="' + i + '" inputmode="decimal" placeholder="0" value="' + esc(t.target === '' || t.target == null ? '' : t.target) + '"></td>' +
+            '<td class="num"><input class="input tg-num" data-tt="' + i + '" inputmode="decimal" placeholder="0" value="' + esc(numIn(t.target)) + '"></td>' +
             '<td class="tg-low"><input type="checkbox" data-tlow="' + i + '"' + (t.lower ? ' checked' : '') + ' aria-label="Lower is better"></td>' +
             '<td>' + (t.key ? '' : '<button type="button" class="link-btn neg" data-tdel="' + i + '" aria-label="Remove">×</button>') + '</td></tr>';
         }).join('') + '</tbody></table><button type="button" class="btn btn-ghost btn-sm" id="tgAdd" style="margin-top:8px">+ Add target</button>';
       Array.prototype.forEach.call(body.querySelectorAll('[data-tl]'), function (x) { x.oninput = function () { info.targets[Number(x.getAttribute('data-tl'))].label = x.value; markDirty(); }; });
       Array.prototype.forEach.call(body.querySelectorAll('[data-tt]'), function (x) {
-        x.oninput = function () { x.value = x.value.replace(/[^0-9.]/g, ''); info.targets[Number(x.getAttribute('data-tt'))].target = x.value === '' ? '' : Number(x.value); markDirty(); };
+        x.oninput = function () { x.value = x.value.replace(/[^0-9.,]/g, ''); var v = x.value.replace(/,/g, ''); info.targets[Number(x.getAttribute('data-tt'))].target = v === '' ? '' : Number(v); markDirty(); };
+        x.onblur = function () { x.value = numIn(info.targets[Number(x.getAttribute('data-tt'))].target); };
       });
       Array.prototype.forEach.call(body.querySelectorAll('[data-tlow]'), function (x) { x.onchange = function () { info.targets[Number(x.getAttribute('data-tlow'))].lower = x.checked; markDirty(); }; });
       Array.prototype.forEach.call(body.querySelectorAll('[data-tdel]'), function (x) { x.onclick = function () { info.targets.splice(Number(x.getAttribute('data-tdel')), 1); markDirty(); drawTargets(); }; });
@@ -857,6 +860,8 @@
     { id: 'activated', key: 'activated', label: 'Total people activated' },
     { id: 'margin', key: 'margin', label: 'Gross profit margin %' }
   ];
+  var PRESET_TARGETS = [['Vouchers distributed', ''], ['Number of stories posted', ''], ['Build relationship / secure future events', 1]];
+  function yesNoTarget(t) { return /secure future events/i.test(t.label || ''); }
   var TARGET_HINT = { units: 'Units sold (all products)', activated: 'Customers activated (demo counter)', margin: 'Net profit as % of sales, after all costs' };
   function targetRows(info) {
     var have = (info && info.targets) || [];
@@ -866,7 +871,9 @@
     });
     var own = have.filter(function (x) { return !x.key; });
     rows = rows.concat(own.map(function (t) { return { id: t.id || 't' + Math.random().toString(36).slice(2, 8), key: '', label: t.label || '', target: t.target === undefined ? '' : t.target, lower: !!t.lower }; }));
-    if (!own.length) rows.push({ id: 't' + Date.now().toString(36), key: '', label: '', target: '', lower: false });
+    if (!have.length) { // a new event: the usual objectives, already written (change or remove them)
+      PRESET_TARGETS.forEach(function (p, i) { rows.push({ id: 'pre' + (i + 1), key: '', label: p[0], target: p[1], lower: false }); }); // fixed ids: Learnings keeps the actuals
+    } else if (!own.length) rows.push({ id: 't' + Date.now().toString(36), key: '', label: '', target: '', lower: false });
     return rows;
   }
   function achievement(t, actual) {
@@ -915,7 +922,7 @@
         var a = achievement(t, actual);
         if (a != null) scores.push(a);
         return '<tr><td>' + esc(t.label || '(no name)') + (t.lower ? ' <span class="pref">lower is better</span>' : '') + '</td><td class="num">' + fmt(t, t.target) + '</td>' +
-          '<td class="num">' + (t.key ? '<b>' + fmt(t, actual) + '</b>' : '<input class="input tg-num" data-act="' + esc(t.id) + '" inputmode="decimal" placeholder="–" value="' + esc(actual == null ? '' : actual) + '">') + '</td>' +
+          '<td class="num">' + (t.key ? '<b>' + fmt(t, actual) + '</b>' : '<input class="input tg-num" data-act="' + esc(t.id) + '" inputmode="decimal" placeholder="' + (yesNoTarget(t) ? '1 or 0' : '–') + '" value="' + esc(numIn(actual)) + '">') + '</td>' +
           '<td class="num tg-ach ' + (a == null ? '' : a >= 100 ? 'good-t' : a >= 75 ? 'warn-text' : 'neg') + '">' + (a == null ? '–' : Math.round(a) + '%') + '</td></tr>';
       }).join('') : '<tr><td colspan="4" class="muted">No targets yet. Add them in Info.</td></tr>';
       var sc = scores.length ? scores.reduce(function (x, y) { return x + y; }, 0) / scores.length : null;
@@ -924,12 +931,19 @@
       se.className = 'num ' + (sc == null ? '' : sc >= 100 ? 'good-t' : sc >= 75 ? 'warn-text' : 'neg');
       Array.prototype.forEach.call(body.querySelectorAll('[data-act]'), function (x) {
         x.oninput = function () {
-          x.value = x.value.replace(/[^0-9.]/g, '');
-          var id = x.getAttribute('data-act');
-          if (x.value === '') delete L.actuals[id]; else L.actuals[id] = Number(x.value);
+          x.value = x.value.replace(/[^0-9.,]/g, '');
+          var id = x.getAttribute('data-act'), v = x.value.replace(/,/g, '');
+          if (v === '' || isNaN(Number(v))) delete L.actuals[id]; else L.actuals[id] = Number(v);
           saver.touch();
-          var keep = x.selectionStart; drawRows();
-          var again = body.querySelector('[data-act="' + id + '"]'); if (again) { again.focus(); try { again.setSelectionRange(keep, keep); } catch (e) { /* number-like */ } }
+          var fromEnd = x.value.length - (x.selectionStart == null ? x.value.length : x.selectionStart), raw = x.value;
+          drawRows();
+          var again = body.querySelector('[data-act="' + id + '"]');
+          if (again) {
+            if (/\.$/.test(raw) || /\.\d*0$/.test(raw)) again.value = raw; // still typing the decimals
+            again.focus();
+            var at = Math.max(0, again.value.length - fromEnd);
+            try { again.setSelectionRange(at, at); } catch (e) { /* number-like */ }
+          }
         };
       });
     }
@@ -966,18 +980,18 @@
       var html = '<!doctype html><html><head><meta charset="utf-8"><title>' + esc(ev.startDate.replace(/-/g, '') + ' - ' + ev.name + ' - ' + title) + '</title><style>' +
         '@page{size:A4;margin:6mm}*{box-sizing:border-box}body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#231F20;margin:0;font-size:9.5pt}' +
         '.hd{display:flex;align-items:center;gap:10px;border-bottom:2px solid #EB5C24;padding-bottom:4px;margin-bottom:6px}.hd img{height:22px}.hd b{font-size:12pt}.hd .s{color:#666;margin-left:auto;text-align:right;font-size:8.5pt}' +
-        'h2{font-size:10pt;margin:8px 0 3px;color:#EB5C24;text-transform:uppercase;letter-spacing:.04em}' +
+        'h2{font-size:10pt;margin:16px 0 5px;color:#EB5C24;text-transform:uppercase;letter-spacing:.04em}' +
         'table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:2px 4px;text-align:left;vertical-align:top}th{font-size:8pt;color:#666;font-weight:600}.n{text-align:right;width:44px;font-weight:700}' +
         '.cols{column-gap:14px;column-rule:1px solid #e3ddd5}.ln{display:flex;gap:6px;border-bottom:1px solid #eee;padding:1.6px 0;break-inside:avoid}.nm{flex:1}.q{font-weight:700;min-width:22px;text-align:right}' +
-        '.tot{color:#666;font-size:8.5pt;margin-top:4px}button{margin-top:10px;padding:8px 14px}@media print{button{display:none}}</style></head><body>' +
+        '.tot{color:#666;font-size:8.5pt;margin-top:4px}.top{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-bottom:8px}.top h2{margin-top:4px}.nt{display:block;color:#777;font-size:7.5pt;line-height:1.25}.sec{margin-top:18px}button{margin-top:10px;padding:8px 14px}@media print{button{display:none}}</style></head><body>' +
         '<div class="hd"><img src="' + logo + '" alt="SHN"><b>' + title + ' · ' + esc(ev.name) + '</b><span class="s">' + esc(fmtRange(ev.startDate, ev.endDate)) + (ev.venue ? ' · ' + esc(ev.venue) : '') +
         '<br>' + (ret ? 'Stock left on ' : 'Made ') + esc(new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) + '</span></div>' +
-        '<h2>Tools &amp; materials</h2>' + (mats.length ? '<table><tr><th>Description</th><th class="n">Qty</th><th>Notes</th></tr>' + mats.map(function (m) {
-          return '<tr><td>' + esc(m.name) + '</td><td class="n">' + num(m.qty) + '</td><td>' + esc(m.notes) + '</td></tr>';
-        }).join('') + '</table>' : '<div class="tot">None listed.</div>') +
-        '<h2>Demo units</h2>' + (demos.length ? '<div class="cols" style="columns:3">' + list(demos, function (i) { return i.demo; }) + '</div>' : '<div class="tot">None.</div>') +
-        '<h2>Products</h2>' + (products.length ? '<div class="cols" style="columns:' + cols + '">' + list(products, qOf) + '</div>' : '<div class="tot">None.</div>') +
-        '<div class="tot">' + products.length + ' products · ' + num(total) + ' units' + (ret ? ' left (sold-out products not listed)' : '') + '</div>' +
+        '<div class="top"><div><h2>Tools &amp; materials</h2>' + (mats.length ? mats.map(function (m) {
+          return '<div class="ln"><span class="nm">' + esc(m.name) + (m.notes ? '<span class="nt">' + esc(m.notes) + '</span>' : '') + '</span><span class="q">' + num(m.qty) + '</span></div>';
+        }).join('') : '<div class="tot">None listed.</div>') + '</div>' +
+        '<div><h2>Demo units</h2>' + (demos.length ? list(demos, function (i) { return i.demo; }) : '<div class="tot">None.</div>') + '</div></div>' +
+        '<div class="sec"><h2>' + (ret ? 'Products' : 'Opening stock') + '</h2>' + (products.length ? '<div class="cols" style="columns:' + cols + '">' + list(products, qOf) + '</div>' : '<div class="tot">None.</div>') +
+        '<div class="tot">' + num(products.length) + ' products · ' + num(total) + ' units' + (ret ? ' left (sold-out products not listed)' : '') + '</div></div>' +
         '<button onclick="print()">Print / save as PDF</button></body></html>';
       w.document.open(); w.document.write(html); w.document.close();
       w.onload = function () { setTimeout(function () { try { w.print(); } catch (e) { /* the button is there */ } }, 300); };
@@ -1115,10 +1129,10 @@
       [], ['#Inputs', 'Value'],
       ['Days open', String(c.days) + (c.fromInfo ? ' (from Info)' : '')], ['Opening hours, whole event', n1(c.hours) + ' h'],
       ['Extra staff hours per day', n1(Number(b.extraHours) || 0) + ' h'], ['Staff on the stand', String(Number(b.staffCount) || 0)],
-      ['Staff rate per hour', '$' + (Number(b.staffRate) || 0)], ['Staff hours cost (before commissions)', m(c.staffCost)],
-      ['Average game price', '$' + (Number(b.avgPrice) || 0)], ['COGS', (Number(b.cogsPct) || 0) + '% of price'],
-      ['Commission threshold', '$' + (Number(b.threshold) || 0)], ['Games at or over the threshold', (Number(b.overPct) || 0) + '%'],
-      ['Commission under / at or over', '$' + (Number(b.commUnder) || 0) + ' / $' + (Number(b.commOver) || 0) + ' per game'],
+      ['Staff rate per hour', money(b.staffRate)], ['Staff hours cost (before commissions)', m(c.staffCost)],
+      ['Average game price', money(b.avgPrice)], ['COGS', (Number(b.cogsPct) || 0) + '% of price'],
+      ['Commission threshold', money(b.threshold)], ['Games at or over the threshold', (Number(b.overPct) || 0) + '%'],
+      ['Commission under / at or over', money(b.commUnder) + ' / ' + money(b.commOver) + ' per game'],
       ['Fixed rent, whole event', m(Number(b.rentFixed) || 0)], ['Rent as % of sales', (Number(b.rentPct) || 0) + '%']];
     (b.others || []).forEach(function (o) { if (o.label || Number(o.amount)) rows.push(['Other: ' + (o.label || 'expense'), m(Number(o.amount) || 0)]); });
     rows.push(['Other expenses as % of sales', (Number(b.otherPct) || 0) + '%']);

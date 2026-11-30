@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.21.0';
+const APP_VERSION = '1.22.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -148,10 +148,13 @@ function setup() {
   }
   ensureMasterTabs_(master);
   protectMaster_(master);
+  Object.keys(MASTER_TABS).forEach(function (t) { const sh = master.getSheetByName(t); if (sh && t !== 'Settings') formatAmounts_(sh); });
+  formatSettingValues_(master.getSheetByName('Settings'));
   listProjects_().forEach(function (p) {
     try {
       const pss = SpreadsheetApp.openById(p.sheetId);
       readPromoters_(pss); ensureListingsTab_(pss); protectProject_(pss);
+      PROJECT_TABS.forEach(function (t) { const sh = pss.getSheetByName(t[0]); if (sh) formatAmounts_(sh); });
       const want = projectSheetName_(p.createdDate || nowStamp_().slice(0, 10), p.name);
       if (pss.getName() !== want) pss.rename(want);
     } catch (e) { Logger.log('Could not protect project ' + p.name + ': ' + e); }
@@ -159,7 +162,7 @@ function setup() {
   // lock the protected ranges of every event sheet already made, and add its Info and Break-even tabs
   listEvents_().forEach(function (ev) {
     if (!ev.sheetId) return;
-    try { relockSheet_(SpreadsheetApp.openById(ev.sheetId)); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
+    try { const ess = SpreadsheetApp.openById(ev.sheetId); relockSheet_(ess); formatEventSheet_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
   });
 
@@ -210,6 +213,86 @@ function writeHeader_(sh, headers) {
   sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
   headers.forEach(function (h, i) { if (h) sh.getRange(1, i + 1).setBackground('#eef1f6'); });
   sh.setFrozenRows(1);
+  formatAmounts_(sh);
+}
+
+/* ------------------------------------------------------------------ v1.22 thousands commas */
+
+/* number format for a column, from its header: USD with cents, LBP and quantities whole, all with thousands commas.
+   Codes, PINs, IDs, Ref codes, dates and % columns get none. */
+function amountFormat_(header) {
+  const h = String(header || '');
+  if (!h || /%|\b(id|code|codes|pin|ref|key|date|time|at|by|value|note|notes|setting)\b/i.test(h)) return '';
+  if (/lbp/i.test(h)) return '#,##0';
+  if (/hours/i.test(h)) return '#,##0.00';
+  if (/^avg units/i.test(h)) return '#,##0.0';
+  if (/usd|\$|price|amount|rate|commission|threshold|rounding|vat|sales|total/i.test(h)) return '#,##0.00';
+  if (/qty|quantity|units|plays|sellable|demo|activated|checks|sold/i.test(h)) return '#,##0';
+  return '';
+}
+
+/* sets the comma formats on a tab's amount columns (header in row 1). Columns the app already formats with commas are left as they are.
+   fixText: numbers that older versions saved as text become real numbers (only on tabs without formulas) */
+function formatAmounts_(sh, fixText) {
+  const w = sh.getLastColumn();
+  if (!w) return;
+  const head = sh.getRange(1, 1, 1, w).getValues()[0];
+  const cur = sh.getRange(2, 1, 1, w).getNumberFormats()[0];
+  const last = sh.getLastRow();
+  const rows = Math.max(MAX_ROWS, last - 1);
+  const data = fixText && last > 1 ? sh.getRange(2, 1, last - 1, w).getValues() : null;
+  head.forEach(function (h, i) {
+    const f = amountFormat_(h);
+    if (!f || String(cur[i] || '').indexOf('#,##0') >= 0) return;
+    sh.getRange(2, i + 1, rows, 1).setNumberFormat(f);
+    if (!data) return;
+    let fix = false;
+    const col = data.map(function (r) {
+      const v = r[i];
+      if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim())) { fix = true; return [Number(v)]; }
+      return [v];
+    });
+    if (fix) sh.getRange(2, i + 1, col.length, 1).setValues(col);
+  });
+}
+
+/* the amount rows of a Settings tab (master or event): number with commas. PINs, IDs and % stay as they are */
+/* a number written as text (Info and Break-even tabs) with thousands commas */
+function commas_(v) {
+  if (v === '' || v == null || !isFinite(Number(v))) return v == null ? '' : v;
+  const n = Number(v), p = Math.abs(n).toFixed(n % 1 ? 2 : 0).split('.');
+  return (n < 0 ? '-' : '') + p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (p[1] ? '.' + p[1] : '');
+}
+
+function settingFormat_(name) {
+  const n = String(name || '');
+  if (/pin|\bid\b|_id$|%|pct/i.test(n)) return '';
+  if (/lbp|fx_rate|exchange rate/i.test(n)) return '#,##0';
+  if (/target qty/i.test(n)) return '#,##0';
+  if (/usd|threshold|staff_rate/i.test(n)) return '#,##0.00';
+  return '';
+}
+function formatSettingValues_(sh) {
+  const last = sh.getLastRow();
+  if (last < 2) return;
+  const v = sh.getRange(2, 1, last - 1, 2).getValues();
+  v.forEach(function (r, i) {
+    const f = settingFormat_(r[0]);
+    if (!f) return;
+    const cell = sh.getRange(i + 2, 2).setNumberFormat(f);
+    const x = r[1];
+    if (typeof x === 'string' && /^-?\d+(\.\d+)?$/.test(x.trim())) cell.setValue(Number(x));
+  });
+}
+
+/* every tab of an event sheet made before v1.22 */
+function formatEventSheet_(ss) {
+  ss.getSheets().forEach(function (sh) {
+    const n = sh.getName();
+    if (n === 'Info' || n === 'Break-even' || n === 'P&L') return;
+    if (n === 'Settings') formatSettingValues_(sh);
+    formatAmounts_(sh, n === 'Days');
+  });
 }
 
 /* ------------------------------------------------------------------ http */
@@ -578,7 +661,9 @@ function setEventSettings_(ss, map) {
       sh.getRange(at + 1, 1).setValue(k).setFontWeight('bold');
       if (at >= rows.length) rows.push([k, '']); else rows[at][0] = k;
     }
-    sh.getRange(at + 1, 2).setNumberFormat('@').setValue(String(map[k]));
+    const f = settingFormat_(k), x = map[k];
+    if (f && x !== '' && x != null && isFinite(Number(x))) sh.getRange(at + 1, 2).setNumberFormat(f).setValue(Number(x));
+    else sh.getRange(at + 1, 2).setNumberFormat('@').setValue(String(x));
   });
 }
 
@@ -669,6 +754,7 @@ function buildEventSheet_(ss, ev, catalogue) {
   sh.getRange(2, 1, settings.length, 3).setNumberFormat('@').setValues(settings.map(function (r) {
     return [r[0], String(r[1]), r[2]];
   }));
+  formatSettingValues_(sh);
   sh.getRange(2, 1, settings.length, 1).setFontWeight('bold');
   sh.setColumnWidth(1, 210);
   sh.setColumnWidth(3, 300);
@@ -1679,7 +1765,9 @@ function dayAction_(id, d) {
       const oc = latestCash_(cashRows, state.next, 'Opening');
       const os = latestStock_(countRows, state.next, 'Opening');
       const r = sh.getLastRow() + 1;
-      sh.getRange(r, 1, 1, 20).setNumberFormat('@').setValues([[String(state.next), stamp.slice(0, 10), stamp, by, '', '',
+      sh.getRange(r, 1, 1, 6).setNumberFormat('@');
+      sh.getRange(r, 20).setNumberFormat('@');
+      sh.getRange(r, 1, 1, 20).setValues([[String(state.next), stamp.slice(0, 10), stamp, by, '', '',
         oc ? oc[10] : '', oc ? oc[11] : '', os ? os.net : '', '', '', '', '', '', '', '', '', '', '', 'Open']]);
       return dayState_(ss);
     }
@@ -2331,9 +2419,11 @@ function writeReportTabs_(ss, ev, p, sales, items) {
   tr.getRange(2, 1, Math.max(tr.getLastRow(), out.length + 1), 23).clearContent();
   if (out.length) {
     tr.getRange(2, 1, out.length, 23).setNumberFormat('@');
-    tr.getRange(2, 4, out.length, 2).setNumberFormat('0.##');
-    tr.getRange(2, 19, out.length, 2).setNumberFormat('0.##');
-    tr.getRange(2, 22, out.length, 2).setNumberFormat('0.##');
+    tr.getRange(2, 4, out.length, 1).setNumberFormat('#,##0');
+    tr.getRange(2, 5, out.length, 1).setNumberFormat('#,##0.00');
+    tr.getRange(2, 19, out.length, 1).setNumberFormat('#,##0');
+    tr.getRange(2, 20, out.length, 1).setNumberFormat('#,##0.00');
+    tr.getRange(2, 22, out.length, 2).setNumberFormat('#,##0.00');
     tr.getRange(2, 1, out.length, 23).setValues(out);
   }
 }
@@ -2672,7 +2762,7 @@ function readShifts_(ss) {
       if (ms < 0 && cout.slice(0, 10) === cin.slice(0, 10)) ms += 86400000; // out after midnight typed as a time only
       hours = Math.max(0, Math.round(ms / 36000) / 100);
       const stored = r[6] === '' || r[6] == null ? null : Number(r[6]);
-      if (stored == null || Math.abs(stored - hours) > 0.005) sh.getRange(i + 1, 7).setNumberFormat('0.00').setValue(hours);
+      if (stored == null || Math.abs(stored - hours) > 0.005) sh.getRange(i + 1, 7).setNumberFormat('#,##0.00').setValue(hours);
     }
     out.push({ id: id, promoterId: pid, promoter: pname, date: date, clockIn: cin, clockOut: cout, hours: hours,
       stores: String(r[7] || ''), note: String(r[8] || ''), row: i + 1 });
@@ -2909,7 +2999,7 @@ function promoterClock_(projectId, ctx, c) {
       if (x.clockOut) return { id: x.id, clockOut: x.clockOut };
       const hours = Math.max(0, Math.round((parseStamp_(stamp) - parseStamp_(x.clockIn)) / 36000) / 100);
       sh.getRange(x.row, 6, 1, 4).setNumberFormat('@').setValues([[stamp, String(hours), c.locations ? storeNames(c.locations) : x.stores, String(c.note || '').slice(0, 500)]]);
-      sh.getRange(x.row, 7).setNumberFormat('0.00').setValue(hours);
+      sh.getRange(x.row, 7).setNumberFormat('#,##0.00').setValue(hours);
       // optional: time per store, from the "Working here now" taps
       const segs = (c.segments || []).filter(function (g) { return g && g.loc && g.from; }).slice(0, 50);
       if (segs.length) {
@@ -2971,7 +3061,8 @@ function promoterSync_(projectId, ctx, s) {
       const start = sh.getLastRow() + 1;
       sh.getRange(start, 1, add.length, 11).setNumberFormat('@');
       sh.getRange(start, 1, add.length, 11).setValues(add);
-      sh.getRange(start, 8, add.length, 2).setNumberFormat('0.##');
+      sh.getRange(start, 8, add.length, 1).setNumberFormat('#,##0');
+      sh.getRange(start, 9, add.length, 1).setNumberFormat('#,##0.00');
       add.forEach(function (r, i) { sh.getRange(start + i, 8).setValue(r[7]); if (r[8] !== '') sh.getRange(start + i, 9).setValue(r[8]); });
     }
     if (s.locations && !x.clockOut) {
@@ -3293,7 +3384,7 @@ function infoRows_(ev) {
   const fixed = { units: 'Total quantity sold', activated: 'Total people activated', margin: 'Gross profit margin %' };
   if (tg.length) {
     rows.push([], ['#Targets', 'Target', 'Better when']);
-    tg.forEach(function (t) { rows.push([t.label || fixed[t.key] || t.key, t.target, t.lower ? 'Lower' : 'Higher']); });
+    tg.forEach(function (t) { rows.push([t.label || fixed[t.key] || t.key, commas_(t.target), t.lower ? 'Lower' : 'Higher']); });
   }
   if (i.objectives) rows.push([], ['#Objectives'], [i.objectives]);
   if (i.focusGames && i.focusGames.length) { rows.push([], ['#Focus games']); i.focusGames.forEach(function (g) { rows.push([g]); }); }
