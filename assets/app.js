@@ -208,7 +208,7 @@
     try { master = localStorage.getItem('shn-master-url') || ''; } catch (e) { master = ''; }
     topbarRight.innerHTML = getToken()
       ? (master ? '<a class="topbar-master" href="' + esc(master) + '" target="_blank" rel="noopener" title="Open the master Google Sheet"><span>Master</span> <span>sheet</span></a>' : '') +
-        '<button class="topbar-bell" id="topBell" aria-label="Manager approvals" title="Manager approvals">🔔<b></b></button>' +
+        '<button class="topbar-bell" id="topBell" aria-label="Manager approvals" title="Manager approvals"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><b></b></button>' +
         '<button class="topbar-refresh" id="topRefresh" aria-label="Refresh" title="Read the Google Sheets again">↻</button>' +
         '<button class="topbar-out" id="signOut" aria-label="Sign out" title="Sign out">' +
         '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
