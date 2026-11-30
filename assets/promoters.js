@@ -273,15 +273,29 @@
     });
   }
 
+  var knownStores = []; // the master store list (every project): suggestions while typing
   function storeForm(l) {
     l = l || {};
-    return '<div class="field"><label for="lcStore">Store</label><input class="input" id="lcStore" maxlength="80" required placeholder="e.g. Spinneys" value="' + S.esc(l.store || '') + '"></div>' +
-      '<div class="field"><label for="lcBranch">Location / branch</label><input class="input" id="lcBranch" maxlength="80" placeholder="e.g. Achrafieh" value="' + S.esc(l.branch || '') + '"></div>' +
+    var seen = {}, names = knownStores.filter(function (x) { var k = x.store.toLowerCase(); if (seen[k]) return false; seen[k] = 1; return true; });
+    return '<div class="field"><label for="lcStore">Store</label><input class="input" id="lcStore" list="lcStoreList" autocomplete="off" maxlength="80" required placeholder="e.g. Spinneys" value="' + S.esc(l.store || '') + '">' +
+      '<datalist id="lcStoreList">' + names.map(function (x) { return '<option value="' + S.esc(x.store) + '">'; }).join('') + '</datalist></div>' +
+      '<div class="field"><label for="lcBranch">Location / branch</label><input class="input" id="lcBranch" list="lcBranchList" autocomplete="off" maxlength="80" placeholder="e.g. Achrafieh" value="' + S.esc(l.branch || '') + '">' +
+      '<datalist id="lcBranchList"></datalist><div class="small muted">Pick from the list of every project\'s stores, or type a new one: it joins the list.</div></div>' +
       '<div class="field"><label>Logo <span class="muted small">(optional)</span></label><div class="lc-up"><span class="lc-prev" id="lcPrev">' + (l.logo ? '<img src="' + S.esc(l.logo) + '" alt="">' : '') + '</span>' +
       '<label class="btn btn-ghost btn-sm">Upload logo<input type="file" id="lcFile" accept="image/png,image/jpeg,image/webp" hidden></label></div>' +
       '<div class="small muted">Used for every branch with the same store name.</div>' +
       '<input class="input" id="lcLogo" maxlength="500" placeholder="or paste a picture link https://…" value="' + S.esc(l.logo || '') + '" style="margin-top:6px"></div>' +
       '<div class="field"><label for="lcNotes">Notes</label><input class="input" id="lcNotes" maxlength="300" value="' + S.esc(l.notes || '') + '"></div>';
+  }
+  /* the branch suggestions follow the store typed above */
+  function wireStoreList(box) {
+    var st = box.querySelector('#lcStore'), dl = box.querySelector('#lcBranchList');
+    var draw = function () {
+      var k = st.value.trim().toLowerCase();
+      dl.innerHTML = knownStores.filter(function (x) { return x.branch && x.store.toLowerCase() === k; })
+        .map(function (x) { return '<option value="' + S.esc(x.branch) + '">'; }).join('');
+    };
+    st.addEventListener('input', draw); draw();
   }
   function readStore(box) {
     return { store: box.querySelector('#lcStore').value.trim(), branch: box.querySelector('#lcBranch').value.trim(), logo: box.querySelector('#lcLogo').value.trim(), notes: box.querySelector('#lcNotes').value.trim() };
@@ -289,6 +303,7 @@
 
   function tabStores(el, p) {
     var list = p.locations || [];
+    knownStores = p.storeList || [];
     el.innerHTML = '<div class="page-head" style="margin-bottom:10px"><h2 class="section-title" style="margin:0">Stores</h2><button class="btn btn-accent btn-sm" id="addLc">+ Add store</button></div>' +
       (list.length ? '<div class="card table-wrap"><table class="tbl"><thead><tr><th>ID</th><th>Store</th><th>Location / branch</th><th>Games shown</th><th>Logo</th><th>Notes</th><th></th></tr></thead><tbody>' +
         list.map(function (l) {
@@ -329,7 +344,7 @@
         if (picked.data) delete d.logo;
         saveStore(box, d, picked, before, done, fail);
       });
-      picked = wireLogo(f);
+      picked = wireLogo(f); wireStoreList(f);
     };
     Array.prototype.forEach.call(el.querySelectorAll('[data-lc]'), function (b) {
       var l = list.filter(function (x) { return x.id === b.getAttribute('data-lc'); })[0];
@@ -340,7 +355,7 @@
           if (picked.data) d.logo = l.logo;
           saveStore(box, d, picked, before, done, fail);
         });
-        picked = wireLogo(f);
+        picked = wireLogo(f); wireStoreList(f); wireStoreList(f);
       };
     });
   }

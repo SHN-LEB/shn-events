@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.22.0';
+  var APP_VERSION = '1.23.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -535,7 +535,7 @@
     var body = document.getElementById('tabBody');
     if (tab === 'info') viewInfo(body, ev);
     else if (tab === 'breakeven') viewBreakeven(body, ev);
-    else if (tab === 'settings') { body.innerHTML = settingsHtml(ev); wireSettings(ev); }
+    else if (tab === 'settings') viewSettings(body, ev);
     else if (tab === 'inventory') viewInventory(body, ev);
     else if (tab === 'pos') window.SHN_POS.mount(body, { eventId: ev.id, token: getToken(), admin: true });
     else if (tab === 'cash' || tab === 'shifts' || tab === 'payslips' || tab === 'days' || tab === 'customers') viewReport(body, ev, tab);
@@ -596,7 +596,8 @@
       return '<div class="card kv-item"><div class="k">' + esc(k) + '</div><div class="v' + (isEmpty ? ' empty-v' : '') + '">' + v + '</div></div>';
     }
     return '' +
-      '<div class="note">These values live in the <b>Settings</b> tab of the event\'s Google Sheet. Edit them there, then reload this page. Name, dates, venue and opening hours are edited in <b>Info</b>.</div>' +
+      '<div class="set-head"><div class="note">These values live in the <b>Settings</b> tab of the event\'s Google Sheet. Change them here with <b>Edit</b>, or in the sheet (then tap ↻). Name, dates, venue and opening hours are edited in <b>Info</b>.</div>' +
+      '<button class="btn btn-primary" id="setEdit">Edit</button></div>' +
       '<h2 class="section-title">Event</h2>' +
       '<div class="kv">' +
       item('Dates', esc(fmtRange(ev.startDate, ev.endDate))) +
@@ -624,6 +625,82 @@
       '<div class="small muted" style="margin-bottom:8px">Staff link (send it with the PIN, separately)</div>' +
       '<div class="share"><code id="staffLink">' + esc(staffLink(ev)) + '</code>' +
       '<button class="btn btn-ghost" id="copyLink">Copy</button><button class="btn btn-ghost" id="shareLink">Share</button></div></div>';
+  }
+
+  function viewSettings(body, ev) {
+    body.innerHTML = settingsHtml(ev);
+    wireSettings(ev);
+    document.getElementById('setEdit').onclick = function () { editSettings(body, ev); };
+  }
+
+  /* v1.23: edit the Settings from the portal. Save writes into the event's Settings tab. */
+  function editSettings(body, ev) {
+    var s = ev.settings || {};
+    var staff = (ev.staff || []).map(function (p) { return { name: p.name, hourlyRate: p.hourlyRate, commissionUnder: p.commissionUnder, commissionOver: p.commissionOver, active: p.active, saved: true }; });
+    var v = function (x) { return x == null ? '' : String(x); };
+    var field = function (id, label, val, hint, mode) {
+      return '<label class="field"><span>' + esc(label) + '</span><input class="input" id="' + id + '" inputmode="' + (mode || 'decimal') + '" value="' + esc(v(val)) + '">' +
+        (hint ? '<small class="muted">' + esc(hint) + '</small>' : '') + '</label>';
+    };
+    body.innerHTML =
+      '<div class="note">Saving writes into the <b>Settings</b> tab of the event\'s Google Sheet. People already on the list keep their name (shifts and payslips use it); switch them off instead of removing them.</div>' +
+      '<h2 class="section-title">Event</h2><div class="set-grid">' +
+      field('sFx', 'Exchange rate (LBP per $)', numIn(s.fxRate)) + field('sDisc', 'Max discount %', s.maxDiscountPct, 'Above it: manager PIN') + '</div>' +
+      '<h2 class="section-title">Opening cash</h2><div class="set-grid">' +
+      field('sCashU', 'USD', numIn(s.openingCashUsd)) + field('sCashL', 'LBP', numIn(s.openingCashLbp)) + '</div>' +
+      '<h2 class="section-title">Daily targets</h2><div class="set-grid">' +
+      field('sTq', 'Units per day', numIn(s.dailyTargetQty), 'Empty: no target') + field('sTs', 'Sales per day ($)', numIn(s.dailyTargetSales), 'Empty: no target') + '</div>' +
+      '<h2 class="section-title">Staff</h2><div class="set-grid">' +
+      field('sThr', 'Commission threshold ($)', numIn(s.commissionThreshold), 'Items paid at or above it earn the higher commission') + '</div>' +
+      '<div class="card table-wrap" style="margin-top:10px"><table class="tbl set-staff"><thead><tr><th>Name</th><th class="num">Hourly rate ($)</th><th class="num">Commission under ($)</th><th class="num">Commission at/over ($)</th><th>Active</th></tr></thead><tbody id="sStaff"></tbody></table></div>' +
+      '<button class="btn btn-ghost" id="sAdd" style="margin-top:8px">+ Add person</button>' +
+      '<h2 class="section-title">Staff access</h2><div class="set-grid">' +
+      field('sPin', 'Staff PIN', s.pin, '4 digits', 'numeric') + field('sMpin', 'Manager PIN', s.managerPin, '4 digits', 'numeric') + '</div>' +
+      '<div class="set-actions"><button class="btn btn-ghost" id="sCancel">Cancel</button><button class="btn btn-primary" id="sSave">Save</button></div>';
+    var tb = document.getElementById('sStaff');
+    function drawStaff() {
+      tb.innerHTML = staff.map(function (p, i) {
+        var n = function (k) { return '<td class="num"><input class="input set-num" data-i="' + i + '" data-k="' + k + '" inputmode="decimal" value="' + esc(v(p[k])) + '"></td>'; };
+        return '<tr><td>' + (p.saved ? '<b>' + esc(p.name) + '</b>' : '<input class="input" data-i="' + i + '" data-k="name" placeholder="Full name" value="' + esc(p.name || '') + '">') + '</td>' +
+          n('hourlyRate') + n('commissionUnder') + n('commissionOver') +
+          '<td><label class="switch-lbl"><input type="checkbox" data-i="' + i + '" data-k="active"' + (p.active ? ' checked' : '') + '> ' + (p.active ? 'Yes' : 'No') + '</label>' +
+          (p.saved ? '' : ' <button class="link-btn" data-rm="' + i + '">Remove</button>') + '</td></tr>';
+      }).join('') || '<tr><td colspan="5" class="muted">No staff yet.</td></tr>';
+      Array.prototype.forEach.call(tb.querySelectorAll('input'), function (x) {
+        var p = staff[Number(x.getAttribute('data-i'))], k = x.getAttribute('data-k');
+        if (k === 'active') x.onchange = function () { p.active = x.checked; drawStaff(); };
+        else x.oninput = function () { p[k] = x.value; };
+      });
+      Array.prototype.forEach.call(tb.querySelectorAll('[data-rm]'), function (b) { b.onclick = function () { staff.splice(Number(b.getAttribute('data-rm')), 1); drawStaff(); }; });
+    }
+    drawStaff();
+    document.getElementById('sAdd').onclick = function () {
+      var last = staff[staff.length - 1] || {};
+      staff.push({ name: '', hourlyRate: last.hourlyRate == null ? '' : last.hourlyRate, commissionUnder: last.commissionUnder == null ? '' : last.commissionUnder, commissionOver: last.commissionOver == null ? '' : last.commissionOver, active: true });
+      drawStaff();
+      var x = tb.querySelector('tr:last-child input'); if (x) x.focus();
+    };
+    document.getElementById('sCancel').onclick = function () { viewSettings(body, ev); };
+    document.getElementById('sSave').onclick = function () {
+      var g = function (id) { return document.getElementById(id).value.replace(/,/g, '').trim(); };
+      var data = { fxRate: g('sFx'), maxDiscountPct: g('sDisc'), openingCashUsd: g('sCashU'), openingCashLbp: g('sCashL'), dailyTargetQty: g('sTq'), dailyTargetSales: g('sTs'),
+        commissionThreshold: g('sThr'), pin: g('sPin'), managerPin: g('sMpin') };
+      var bad = '';
+      if (!/^\d{4}$/.test(data.pin) || !/^\d{4}$/.test(data.managerPin)) bad = 'PINs are 4 digits.';
+      else if (data.pin === data.managerPin) bad = 'The staff PIN and the manager PIN must be different.';
+      else if (!(Number(data.fxRate) > 0)) bad = 'Enter the exchange rate.';
+      else if (Number(data.maxDiscountPct) > 100) bad = 'Max discount: 0 to 100%.';
+      else if (staff.some(function (p) { return !String(p.name || '').trim(); })) bad = 'Every staff row needs a name.';
+      if (bad) return toast(bad);
+      var btn = this; btn.disabled = true; btn.textContent = 'Saving…';
+      api('saveSettings', { id: ev.id, settings: data, staff: staff.map(function (p) {
+        return { name: String(p.name).trim(), hourlyRate: String(p.hourlyRate).replace(/,/g, ''), commissionUnder: String(p.commissionUnder).replace(/,/g, ''), commissionOver: String(p.commissionOver).replace(/,/g, ''), active: !!p.active };
+      }) }).then(function (res) {
+        ev.settings = res.event.settings; ev.staff = res.event.staff;
+        toast('Settings saved to the sheet.');
+        viewSettings(body, ev);
+      }, function (e) { btn.disabled = false; btn.textContent = 'Save'; toast(e.message); });
+    };
   }
 
   function wireSettings(ev) {

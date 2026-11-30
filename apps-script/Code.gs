@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.22.0';
+const APP_VERSION = '1.23.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -154,6 +154,7 @@ function setup() {
     try {
       const pss = SpreadsheetApp.openById(p.sheetId);
       readPromoters_(pss); ensureListingsTab_(pss); protectProject_(pss);
+      try { syncProjectStores_(pss); } catch (e) { Logger.log('Store list, project ' + p.name + ': ' + e); }
       PROJECT_TABS.forEach(function (t) { const sh = pss.getSheetByName(t[0]); if (sh) formatAmounts_(sh); });
       const want = projectSheetName_(p.createdDate || nowStamp_().slice(0, 10), p.name);
       if (pss.getName() !== want) pss.rename(want);
@@ -189,6 +190,7 @@ function ensureMasterTabs_(ss) {
   });
   const extra = ss.getSheetByName('Sheet1');
   if (extra && ss.getSheets().length > 1) ss.deleteSheet(extra);
+  ensureStoreList_(ss);
 }
 
 /* adds header cells that a newer version expects (existing columns are never moved) */
@@ -329,6 +331,7 @@ function route_(req) {
     case 'launchEvent': requireAdmin_(req); return { event: launchEvent_(req.id) };
     case 'deleteDraft': requireAdmin_(req); return { deleted: deleteDraft_(req.id) };
     case 'saveInfo': requireAdmin_(req); return { event: saveInfo_(req.id, req.event || {}) };
+    case 'saveSettings': requireAdmin_(req); return { event: saveEventSettings_(req.id, req.settings || {}, req.staff) };
     case 'saveBreakeven': requireAdmin_(req); return { event: saveBreakeven_(req.id, req.breakeven) };
     case 'saveLearnings': requireAdmin_(req); return { learnings: saveLearnings_(req.id, req.learnings) };
     case 'catalogueNames': requireAdmin_(req); return { names: catalogueNames_() };
@@ -664,6 +667,79 @@ function setEventSettings_(ss, map) {
     const f = settingFormat_(k), x = map[k];
     if (f && x !== '' && x != null && isFinite(Number(x))) sh.getRange(at + 1, 2).setNumberFormat(f).setValue(Number(x));
     else sh.getRange(at + 1, 2).setNumberFormat('@').setValue(String(x));
+  });
+}
+
+/* v1.23: the portal's Settings tab writes into the same cells of the event's Settings tab (the sheet stays editable too) */
+function saveEventSettings_(id, data, staff) {
+  const ev = rowToEvent_(findEventRow_(id).values);
+  if (isDraft_(ev) || !ev.sheetId) throw userError_('Launch the event first: its settings live in the event\'s Google Sheet.', 'invalid');
+  const map = {};
+  const amount = function (key, label, opt) {
+    if (!(key in data)) return;
+    const v = data[key];
+    if ((v === '' || v == null) && opt) { map[label] = ''; return; }
+    const n = Number(v);
+    if (v === '' || v == null || !isFinite(n) || n < 0) throw userError_(label + ': enter a number, 0 or more.', 'invalid');
+    map[label] = Math.round(n * 100) / 100;
+  };
+  amount('fxRate', 'Exchange Rate (LBP per USD)');
+  if ('fxRate' in data && !(Number(data.fxRate) > 0)) throw userError_('Exchange rate: enter the LBP for one dollar.', 'invalid');
+  amount('maxDiscountPct', 'Max Discount %');
+  if ('maxDiscountPct' in data && Number(data.maxDiscountPct) > 100) throw userError_('Max discount: 0 to 100%.', 'invalid');
+  amount('openingCashUsd', 'Opening Cash USD');
+  amount('openingCashLbp', 'Opening Cash LBP');
+  amount('dailyTargetQty', 'Daily Target Qty', true);
+  amount('dailyTargetSales', 'Daily Target Sales (USD)', true);
+  amount('commissionThreshold', 'Commission Threshold (USD)');
+  [['pin', 'PIN', 'Staff PIN'], ['managerPin', 'Manager PIN', 'Manager PIN']].forEach(function (x) {
+    if (!(x[0] in data)) return;
+    const v = String(data[x[0]] == null ? '' : data[x[0]]).trim();
+    if (!/^\d{4}$/.test(v)) throw userError_(x[2] + ': 4 digits.', 'invalid');
+    map[x[1]] = v;
+  });
+  if ('pin' in data && 'managerPin' in data && map['PIN'] === map['Manager PIN']) throw userError_('The staff PIN and the manager PIN must be different.', 'invalid');
+  const ss = SpreadsheetApp.openById(ev.sheetId);
+  if (Array.isArray(staff)) writeStaff_(ss, staff); // checked first: nothing is written if a staff row is wrong
+  setEventSettings_(ss, map);
+  return getEvent_(id);
+}
+
+/* staff rows of the Settings tab (columns E onwards). Existing people are matched by name (their name stays: shifts and payslips use it);
+   new people go in the first empty row. Nobody is deleted: switch them off (Active N). */
+function writeStaff_(ss, list) {
+  const sh = ss.getSheetByName('Settings');
+  const K = STAFF_COL - 1;
+  const values = sh.getDataRange().getValues();
+  const old = /threshold/i.test(String(values[0][K + 3] || '')) && !/at\/over/i.test(String(values[0][K + 3] || ''));
+  const at = {};
+  let free = [];
+  for (let i = 1; i < Math.max(values.length, 2); i++) {
+    const name = String((values[i] || [])[K] || '').trim();
+    if (name) at[catKey_(name)] = i + 1; else free.push(i + 1);
+  }
+  const seen = {}, writes = [];
+  list.slice(0, 200).forEach(function (p) {
+    const name = String(p.name || '').trim().slice(0, 80);
+    if (!name) throw userError_('Every staff row needs a name.', 'invalid');
+    const key = catKey_(name);
+    if (seen[key]) throw userError_(name + ' is listed twice.', 'invalid');
+    seen[key] = 1;
+    const n = function (v, label) {
+      const x = Number(v);
+      if (v === '' || v == null || !isFinite(x) || x < 0) throw userError_(name + ': ' + label + ' must be a number, 0 or more.', 'invalid');
+      return Math.round(x * 100) / 100;
+    };
+    writes.push({ key: key, name: name, rate: n(p.hourlyRate, 'hourly rate'), under: n(p.commissionUnder, 'commission'), over: n(p.commissionOver, 'commission'), active: p.active === false ? 'N' : 'Y' });
+  });
+  let next = values.length + 1;
+  writes.forEach(function (w) {
+    let row = at[w.key];
+    if (!row) { row = free.length ? free.shift() : next++; sh.getRange(row, STAFF_COL).setValue(w.name); }
+    if (old) {
+      sh.getRange(row, STAFF_COL + 1, 1, 2).setValues([[w.rate, w.under]]);
+      sh.getRange(row, STAFF_COL + 4, 1, 2).setValues([[w.over, w.active]]);
+    } else sh.getRange(row, STAFF_COL + 1, 1, 4).setValues([[w.rate, w.under, w.over, w.active]]);
   });
 }
 
@@ -2554,6 +2630,111 @@ const ACTIVATED_REF = '_act';
 
 function projectsSheet_() { return master_().getSheetByName('Projects'); }
 
+/* ------------------------------------------------------------------ v1.23 store list for every project
+   Master Projects tab, columns H-J (Store, Location / Branch, Logo URL), apart from the project rows.
+   Each project's Locations tab gets a dropdown in Store: "Store" or "Store · Branch" (the pick is split into the two columns
+   when the app next reads the stores). Stores typed in a project join the list; logos are shared by store name. */
+const STORE_LIST_COL = 8;
+const STORE_LIST_HEAD = ['Store', 'Location / Branch', 'Logo URL'];
+const PICK_SEP = ' · ';
+const PICK_COL = 8; // hidden column H of a project's Locations tab: the dropdown's list
+
+function ensureStoreList_(ss) {
+  const sh = ss.getSheetByName('Projects');
+  if (!sh) return;
+  if (String(sh.getRange(1, STORE_LIST_COL).getValue()).trim() === 'Store') return;
+  sh.getRange(1, STORE_LIST_COL, 1, 3).setValues([STORE_LIST_HEAD]).setFontWeight('bold').setBackground('#d9ead3');
+  sh.getRange(1, STORE_LIST_COL).setNote('Stores for every promoters project: one row per store and branch (branch can be empty). ' +
+    'They show in the Store dropdown of each project\'s Locations tab. Stores typed in a project are added here by the app; logos uploaded in the portal are kept here too.');
+  sh.setColumnWidth(STORE_LIST_COL, 170); sh.setColumnWidth(STORE_LIST_COL + 1, 170); sh.setColumnWidth(STORE_LIST_COL + 2, 220);
+}
+
+function readStoreList_() {
+  return cachedJson_('stores_', 300, function () {
+    const sh = projectsSheet_();
+    if (!sh || sh.getLastRow() < 2) return [];
+    return sh.getRange(2, STORE_LIST_COL, sh.getLastRow() - 1, 3).getValues().filter(function (r) { return String(r[0]).trim(); }).map(function (r) {
+      return { store: String(r[0]).trim(), branch: String(r[1] || '').trim(), logo: String(r[2] || '').trim() };
+    });
+  });
+}
+
+function storeKey_(store, branch) { return catKey_(store) + '|' + catKey_(branch || ''); }
+
+/* rows for the master list: added under the last store row */
+function addStores_(rows) {
+  if (!rows.length) return;
+  const sh = projectsSheet_();
+  const col = sh.getRange(1, STORE_LIST_COL, Math.max(1, sh.getLastRow()), 1).getValues();
+  let r = 2;
+  for (let i = col.length - 1; i >= 1; i--) if (String(col[i][0]).trim()) { r = i + 2; break; }
+  sh.getRange(r, STORE_LIST_COL, rows.length, 3).setNumberFormat('@').setValues(rows);
+  cacheDrop_('stores_');
+}
+
+/* a logo uploaded in the portal: every row of that store in the master list (and a row for the store if it isn't there yet) */
+function setStoreLogo_(store, branch, url) {
+  ensureStoreList_(master_());
+  const sh = projectsSheet_();
+  const last = sh.getLastRow();
+  const v = last > 1 ? sh.getRange(2, STORE_LIST_COL, last - 1, 1).getValues() : [];
+  let hit = false;
+  v.forEach(function (r, i) { if (String(r[0]).trim() && catKey_(r[0]) === catKey_(store)) { sh.getRange(i + 2, STORE_LIST_COL + 2).setValue(url); hit = true; } });
+  if (!hit) addStores_([[store, branch || '', url]]);
+  cacheDrop_('stores_');
+}
+
+/* the dropdown entries: each store, then "Store · Branch" for its branches */
+function storePicks_(list) {
+  const by = {}, names = {};
+  list.forEach(function (x) {
+    const k = catKey_(x.store);
+    if (!by[k]) { by[k] = []; names[k] = x.store; }
+    if (x.branch && by[k].indexOf(x.branch) < 0) by[k].push(x.branch);
+  });
+  const out = [];
+  Object.keys(by).sort().forEach(function (k) {
+    out.push(names[k]);
+    by[k].sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : 1; }).forEach(function (b) { out.push(names[k] + PICK_SEP + b); });
+  });
+  return out;
+}
+
+/* project <-> master list: new stores of the project join the list, its logos too; the project's dropdown gets the current list */
+function syncProjectStores_(ss) {
+  ensureStoreList_(master_());
+  let list = readStoreList_();
+  const have = {}, logoOf = {};
+  list.forEach(function (x) { have[storeKey_(x.store, x.branch)] = 1; if (x.logo) logoOf[catKey_(x.store)] = 1; });
+  const add = [];
+  readLocations_(ss).forEach(function (l) {
+    const k = storeKey_(l.store, l.branch);
+    if (have[k]) return;
+    have[k] = 1;
+    add.push([l.store, l.branch, logoOf[catKey_(l.store)] ? '' : l.logo]);
+    if (l.logo) logoOf[catKey_(l.store)] = 1;
+  });
+  if (add.length) { addStores_(add); list = readStoreList_(); }
+  const sh = ss.getSheetByName('Locations');
+  const picks = storePicks_(list);
+  const old = sh.getRange(2, PICK_COL, Math.max(picks.length, MAX_ROWS), 1).getValues().map(function (r) { return String(r[0]); }).filter(Boolean);
+  if (old.join('\n') !== picks.join('\n') || String(sh.getRange(1, PICK_COL).getValue()) !== 'Store list (auto)') {
+    sh.getRange(1, PICK_COL).setValue('Store list (auto)');
+    sh.getRange(2, PICK_COL, Math.max(picks.length, old.length, 1), 1).clearContent();
+    if (picks.length) sh.getRange(2, PICK_COL, picks.length, 1).setNumberFormat('@').setValues(picks.map(function (x) { return [x]; }));
+    sh.hideColumns(PICK_COL);
+  }
+  const cell = sh.getRange(2, 2);
+  if (!cell.getDataValidation()) {
+    sh.getRange(2, 2, MAX_ROWS, 1).setDataValidation(SpreadsheetApp.newDataValidation()
+      .requireValueInRange(sh.getRange(2, PICK_COL, MAX_ROWS, 1), true).setAllowInvalid(true)
+      .setHelpText('Pick a store, or "Store · Branch" to fill both columns. A new store can be typed: it joins the list for every project.').build());
+    sh.getRange(1, 2).setNote('Pick from the list: "Store · Branch" fills the branch too (when the portal or the promoter link next loads). ' +
+      'A store typed here joins the master list (master sheet, Projects tab, columns H-J).');
+  }
+  return list;
+}
+
 function rowToProject_(r) {
   return { id: String(r[0]), name: String(r[1]), status: String(r[2] || 'Open'), sheetUrl: String(r[3] || ''), sheetId: String(r[4] || ''),
     createdAt: r[5] instanceof Date ? r[5].toISOString() : String(r[5] || ''),
@@ -2601,7 +2782,10 @@ function createProject_(name, copyFrom) {
       throw e;
     }
     const sh = projectsSheet_();
-    const r = sh.getLastRow() + 1;
+    const colA = sh.getRange(1, 1, Math.max(1, sh.getLastRow()), 1).getValues();
+    let r = colA.length + 1;
+    for (let i = colA.length - 1; i >= 0; i--) if (String(colA[i][0]).trim()) { r = i + 2; break; }
+    try { syncProjectStores_(ss); } catch (e) { logError_(e, { where: 'store list, new project' }); }
     sh.getRange(r, 1, 1, 5).setNumberFormat('@').setValues([[id, name, 'Open', ss.getUrl(), ss.getId()]]);
     sh.getRange(r, 6).setNumberFormat('yyyy-mm-dd hh:mm').setValue(new Date());
     return { project: getProject_(id), skipped: skipped };
@@ -2710,13 +2894,28 @@ function readLocations_(ss) {
   const ids = {};
   values.slice(1).forEach(function (r) { if (String(r[0]).trim()) ids[String(r[0]).trim()] = 1; });
   const out = [];
+  let master = null;
+  const logos = function () {
+    if (master) return master;
+    master = {};
+    try { readStoreList_().forEach(function (x) { if (x.logo && !master[catKey_(x.store)]) master[catKey_(x.store)] = x.logo; }); } catch (e) { /* no list yet */ }
+    return master;
+  };
   for (let i = 1; i < values.length; i++) {
     const r = values[i];
-    const store = String(r[1] || '').trim();
+    let store = String(r[1] || '').trim();
     if (!store) continue;
+    let branch = String(r[2] || '').trim(), logo = String(r[3] || '').trim();
+    if (store.indexOf(PICK_SEP) > 0) { // picked "Store · Branch" from the dropdown: fill both columns
+      const parts = store.split(PICK_SEP);
+      store = parts[0].trim();
+      branch = branch || parts.slice(1).join(PICK_SEP).trim();
+      sh.getRange(i + 1, 2, 1, 2).setValues([[store, branch]]);
+    }
+    if (!logo && logos()[catKey_(store)]) { logo = logos()[catKey_(store)]; sh.getRange(i + 1, 4).setValue(logo); }
     let id = String(r[0] || '').trim();
     if (!id) { let n = Object.keys(ids).length + 1; do { id = 'L' + ('00' + n++).slice(-3); } while (ids[id]); ids[id] = 1; sh.getRange(i + 1, 1).setValue(id); }
-    out.push({ id: id, store: store, branch: String(r[2] || '').trim(), logo: String(r[3] || '').trim(), notes: String(r[4] || '').trim() });
+    out.push({ id: id, store: store, branch: branch, logo: logo, notes: String(r[4] || '').trim() });
   }
   return out;
 }
@@ -2808,8 +3007,11 @@ function getProject_(id) {
   const products = readProducts_(ss);
   const listings = readListings_(ss, products);
   try { productIssues.listing = listingIssues_(ss); } catch (e) { productIssues.listing = []; }
+  let storeList = [];
+  try { storeList = syncProjectStores_(ss); } catch (e) { logError_(e, { where: 'store list' }); }
   const locations = readLocations_(ss).map(function (l) { const g = listings[catKey_(l.store)]; l.listed = g ? g.length : 0; return l; });
-  return Object.assign(o.project, { promoters: promoters, locations: locations, products: products, productIssues: productIssues });
+  return Object.assign(o.project, { promoters: promoters, locations: locations, products: products, productIssues: productIssues,
+    storeList: storeList.map(function (x) { return { store: x.store, branch: x.branch }; }) });
 }
 
 /* add a promoter (name), or change one: rates, active, new code */
@@ -3224,6 +3426,7 @@ function protectMaster_(ss) {
     const sh = ss.getSheetByName(t);
     protectWarn_(sh.getRange(1, 1, MAX_ROWS + 1, MASTER_TABS[t].length), 'Written by the portal: change events and projects from the portal');
   });
+  protectWarn_(ss.getSheetByName('Projects').getRange(1, STORE_LIST_COL, 1, 3), 'Column headers used by the app');
   const set = ss.getSheetByName('Settings');
   protectWarn_(set.getRange(1, 1, 1, 3), 'Column headers used by the app');
   protectWarn_(set.getRange(2, 1, MAX_ROWS, 1), 'Setting names used by the app: change only the Value column');
@@ -3317,6 +3520,7 @@ function uploadLogo_(id, locationId, image) {
   for (let i = 1; i < values.length; i++) {
     if (String(values[i][1]).trim() && norm(values[i][1]) === norm(l.store)) sh.getRange(i + 1, 4).setValue(url);
   }
+  try { setStoreLogo_(l.store, l.branch, url); } catch (e) { logError_(e, { where: 'store list logo' }); }
   return getProject_(id);
 }
 
