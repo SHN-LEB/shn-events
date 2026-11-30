@@ -193,6 +193,14 @@
     pollApprovals();
   }
 
+  /* the master sheet's address comes with the login and the events list; the header link shows as soon as it is known */
+  function rememberMaster(url) {
+    if (!url) return;
+    var had = '';
+    try { had = localStorage.getItem('shn-master-url') || ''; localStorage.setItem('shn-master-url', url); } catch (e) { /* ignore */ }
+    if (had !== url && getToken() && !staffEvent && !promoLink) setTopbar();
+  }
+
   function setTopbar() {
     var master = '';
     try { master = localStorage.getItem('shn-master-url') || ''; } catch (e) { master = ''; }
@@ -252,7 +260,7 @@
       api('adminLogin', { password: document.getElementById('pw').value })
         .then(function (res) {
           setToken(res.token, res.expires);
-          if (res.masterUrl) try { localStorage.setItem('shn-master-url', res.masterUrl); } catch (e) { /* ignore */ }
+          rememberMaster(res.masterUrl);
           go('#/');
         })
         .catch(function (err) {
@@ -270,7 +278,7 @@
       var cached = null;
       try { cached = JSON.parse(localStorage.getItem('shn-cache-events') || 'null'); } catch (e) { cached = null; }
       var fetch = api('listEvents').then(function (res) {
-        if (res.masterUrl) try { localStorage.setItem('shn-master-url', res.masterUrl); } catch (e) { /* ignore */ }
+        rememberMaster(res.masterUrl);
         var fresh = JSON.stringify(res.events || []);
         try { localStorage.setItem('shn-cache-events', fresh); } catch (e) { /* full */ }
         if (!cached || JSON.stringify(cached) !== fresh) {
