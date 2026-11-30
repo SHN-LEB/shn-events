@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.23.0';
+const APP_VERSION = '1.24.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -150,6 +150,7 @@ function setup() {
   protectMaster_(master);
   Object.keys(MASTER_TABS).forEach(function (t) { const sh = master.getSheetByName(t); if (sh && t !== 'Settings') formatAmounts_(sh); });
   formatSettingValues_(master.getSheetByName('Settings'));
+  try { fillProductList_(loadCatalogue_()); } catch (e) { Logger.log('Default product list: ' + e); }
   listProjects_().forEach(function (p) {
     try {
       const pss = SpreadsheetApp.openById(p.sheetId);
@@ -191,6 +192,7 @@ function ensureMasterTabs_(ss) {
   const extra = ss.getSheetByName('Sheet1');
   if (extra && ss.getSheets().length > 1) ss.deleteSheet(extra);
   ensureStoreList_(ss);
+  ensureProductList_(ss);
 }
 
 /* adds header cells that a newer version expects (existing columns are never moved) */
@@ -2684,6 +2686,62 @@ function setStoreLogo_(store, branch, url) {
   cacheDrop_('stores_');
 }
 
+/* ------------------------------------------------------------------ v1.24 default product list (master Projects tab, columns L-N)
+   Game names typed or pasted in L; Ref Code and Price filled from the SHN Catalogue (setup, new project). A new project made from
+   scratch starts with these games; a duplicated project keeps the games of the project it copies. Existing projects don't change. */
+const PRODUCT_LIST_COL = 12;
+const PRODUCT_LIST_HEAD = ['Product', 'Ref Code (auto)', 'Price (USD, auto)'];
+
+function ensureProductList_(ss) {
+  const sh = ss.getSheetByName('Projects');
+  if (!sh) return;
+  if (String(sh.getRange(1, PRODUCT_LIST_COL).getValue()).trim() === 'Product') return;
+  sh.getRange(1, PRODUCT_LIST_COL, 1, 3).setValues([PRODUCT_LIST_HEAD]).setFontWeight('bold').setBackground('#fce5cd');
+  sh.getRange(1, PRODUCT_LIST_COL).setNote('Games every new promoters project starts with (a duplicated project keeps the games of the one it copies). ' +
+    'Type or paste the names; Ref Code and Price fill in from the SHN Catalogue at setup and when a project is made. A red row: the name is not in the Catalogue.');
+  sh.getRange(2, PRODUCT_LIST_COL + 1, MAX_ROWS, 2).setBackground('#f3f3f3').setFontColor('#6b6b6b').setFontStyle('italic');
+  sh.getRange(2, PRODUCT_LIST_COL + 2, MAX_ROWS, 1).setNumberFormat('#,##0.00');
+  sh.setColumnWidth(PRODUCT_LIST_COL, 260); sh.setColumnWidth(PRODUCT_LIST_COL + 1, 110); sh.setColumnWidth(PRODUCT_LIST_COL + 2, 110);
+  const L = columnLetter_(PRODUCT_LIST_COL), M = columnLetter_(PRODUCT_LIST_COL + 1);
+  const rules = sh.getConditionalFormatRules();
+  rules.push(SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND(' + L + '2<>"",' + M + '2="")')
+    .setBackground('#f8d7d4').setRanges([sh.getRange(2, PRODUCT_LIST_COL, MAX_ROWS, 1)]).build());
+  sh.setConditionalFormatRules(rules);
+}
+
+function readProductList_() {
+  const sh = projectsSheet_();
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, PRODUCT_LIST_COL, sh.getLastRow() - 1, 1).getValues().map(function (r) { return String(r[0] || '').trim(); });
+}
+
+/* Ref Code and Price of each name (capitals and punctuation ignored); unknown names left empty (red) */
+function fillProductList_(catalogue) {
+  const names = readProductList_();
+  if (!names.some(Boolean)) return;
+  const by = {};
+  (catalogue || []).forEach(function (r) { const k = catKey_(r[0]); if (k && !by[k]) by[k] = r; });
+  const out = names.map(function (n) { const hit = n && by[catKey_(n)]; return hit ? [String(hit[1]), hit[2]] : ['', '']; });
+  const sh = projectsSheet_();
+  sh.getRange(2, PRODUCT_LIST_COL + 1, out.length, 1).setNumberFormat('@');
+  sh.getRange(2, PRODUCT_LIST_COL + 1, out.length, 2).setValues(out);
+}
+
+/* the games for a new project: catalogue spelling, no duplicates; names not in the Catalogue are skipped (the portal lists them) */
+function defaultProducts_(catalogue) {
+  try { fillProductList_(catalogue); } catch (e) { /* the list still works without the Ref/price columns */ }
+  const inCat = {};
+  (catalogue || []).forEach(function (r) { const k = catKey_(r[0]); if (k && !inCat[k]) inCat[k] = String(r[0]).trim(); });
+  const products = [], skipped = [], seen = {};
+  readProductList_().forEach(function (n) {
+    if (!n) return;
+    const hit = inCat[catKey_(n)];
+    if (!hit) { if (skipped.indexOf(n) < 0) skipped.push(n); return; }
+    if (!seen[hit]) { seen[hit] = 1; products.push(hit); }
+  });
+  return { products: products, skipped: skipped };
+}
+
 /* the dropdown entries: each store, then "Store · Branch" for its branches */
 function storePicks_(list) {
   const by = {}, names = {};
@@ -2776,6 +2834,12 @@ function createProject_(name, copyFrom) {
     try {
       buildProjectSheet_(ss, catalogue);
       if (copyFrom) skipped = copyProjectSetup_(copyFrom, ss, catalogue);
+      else {
+        let def = { products: [], skipped: [] };
+        try { def = defaultProducts_(catalogue); } catch (e) { logError_(e, { where: 'default product list' }); }
+        if (def.products.length) ss.getSheetByName('Products').getRange(2, 1, def.products.length, 1).setValues(def.products.map(function (x) { return [x]; }));
+        skipped = def.skipped;
+      }
       SpreadsheetApp.flush(); // any refused write shows up here, before the project is listed
     } catch (e) {
       try { DriveApp.getFileById(ss.getId()).setTrashed(true); } catch (e2) { /* leave it */ }
@@ -3427,6 +3491,8 @@ function protectMaster_(ss) {
     protectWarn_(sh.getRange(1, 1, MAX_ROWS + 1, MASTER_TABS[t].length), 'Written by the portal: change events and projects from the portal');
   });
   protectWarn_(ss.getSheetByName('Projects').getRange(1, STORE_LIST_COL, 1, 3), 'Column headers used by the app');
+  protectWarn_(ss.getSheetByName('Projects').getRange(1, PRODUCT_LIST_COL + 1, MAX_ROWS + 1, 2), 'Ref Code and Price: filled from the SHN Catalogue by the app');
+  protectWarn_(ss.getSheetByName('Projects').getRange(1, PRODUCT_LIST_COL), 'Column header used by the app');
   const set = ss.getSheetByName('Settings');
   protectWarn_(set.getRange(1, 1, 1, 3), 'Column headers used by the app');
   protectWarn_(set.getRange(2, 1, MAX_ROWS, 1), 'Setting names used by the app: change only the Value column');

@@ -86,12 +86,12 @@
           '<button class="btn btn-accent" id="newProj2">+ New project</button></div>');
     var open = function () {
       dialog('New project', '<div class="field"><label for="pjName">Project name</label><input class="input" id="pjName" maxlength="80" required placeholder="e.g. Spinneys Christmas 2026"></div>' +
-        (list.length ? '<div class="field"><label for="pjFrom">Start from</label><select class="input" id="pjFrom"><option value="">Empty project</option>' +
+        (list.length ? '<div class="field"><label for="pjFrom">Start from</label><select class="input" id="pjFrom"><option value="">New: games from the master product list</option>' +
           list.map(function (x) { return '<option value="' + S.esc(x.id) + '">Copy games and stores from ' + S.esc(x.name) + '</option>'; }).join('') + '</select>' +
           '<div class="small muted">Promoters are not copied: add the new team.</div></div>' : '') +
         '<p class="muted small">Creates the project\'s Google Sheet in the promoters folder.</p>', 'Create project',
       function (box, done, fail) {
-        var from = box.querySelector('#pjFrom');
+        var from = box.querySelector('#pjFrom'), copy = !!(from && from.value);
         box.querySelector('[data-ok]').textContent = 'Creating the Google Sheet… (about 20–30 s)';
         S.api('createProject', { name: box.querySelector('#pjName').value.trim(), copyFrom: from ? from.value : '' }).then(function (res) {
           done();
@@ -99,8 +99,8 @@
           st.project = res.project;
           S.go('#/project/' + encodeURIComponent(res.project.id) + '/team');
           if (res.skipped && res.skipped.length) {
-            window.alert('Not copied (no longer in the SHN Catalogue, so they have no Ref code):\n\n• ' + res.skipped.join('\n• ') +
-              '\n\nIf they were renamed, pick the new names in the Products tab of the new project sheet.');
+            window.alert((copy ? 'Not copied' : 'Not added from the master product list') + ' (not in the SHN Catalogue, so they have no Ref code):\n\n• ' + res.skipped.join('\n• ') +
+              '\n\nIf they were renamed, pick the new names in the Products tab of the new project sheet' + (copy ? '.' : ', and fix them in the master sheet (Projects tab, red rows).'));
           }
         }).catch(function (e) { box.querySelector('[data-ok]').textContent = 'Create project'; fail(e); });
       });
