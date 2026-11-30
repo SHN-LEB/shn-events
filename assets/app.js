@@ -205,9 +205,12 @@
     var master = '';
     try { master = localStorage.getItem('shn-master-url') || ''; } catch (e) { master = ''; }
     topbarRight.innerHTML = getToken()
-      ? (master ? '<a class="topbar-master" href="' + esc(master) + '" target="_blank" rel="noopener" title="Open the master Google Sheet">Master sheet</a>' : '') +
+      ? (master ? '<a class="topbar-master" href="' + esc(master) + '" target="_blank" rel="noopener" title="Open the master Google Sheet"><span>Master</span> <span>sheet</span></a>' : '') +
         '<button class="topbar-bell" id="topBell" aria-label="Manager approvals" title="Manager approvals">🔔<b></b></button>' +
-        '<button class="topbar-refresh" id="topRefresh" aria-label="Refresh" title="Read the Google Sheets again">↻</button><button class="link-btn" id="signOut">Sign out</button>'
+        '<button class="topbar-refresh" id="topRefresh" aria-label="Refresh" title="Read the Google Sheets again">↻</button>' +
+        '<button class="topbar-out" id="signOut" aria-label="Sign out" title="Sign out">' +
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg><span>Sign out</span></button>'
       : '';
     var bell = document.getElementById('topBell');
     if (bell) {

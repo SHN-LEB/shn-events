@@ -919,3 +919,25 @@ input[type="date"].input:not(:valid)::before, input[type="date"].input:invalid::
 @media (max-width: 560px) { .topbar-master { font-size: 11.5px; padding: 5px 8px; margin-right: 6px; } .topbar-bell, .topbar-refresh { margin-right: 6px; } }
 input[type="datetime-local"].input { -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; height: 44px; min-height: 44px; line-height: normal; background: #fff; }
 input[type="datetime-local"].input::-webkit-date-and-time-value { text-align: left; margin: 0; }
+
+/* header: sign out as an icon (with its name on wide screens) */
+.topbar-out { display: inline-flex; align-items: center; gap: 6px; background: none; border: 1px solid rgba(255,255,255,.35); color: #dfe5f2; height: 34px; padding: 0 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 14px; }
+.topbar-out:hover { background: rgba(255,255,255,.12); }
+.topbar-refresh, .topbar-bell, .topbar-master { margin-right: 0; }
+.topbar-right { gap: 8px; }
+/* phones: round logo, stacked "Master / sheet", icon-only sign out, nothing wider than the screen */
+@media (max-width: 640px) {
+  .topbar { overflow: hidden; }
+  .brand { gap: 8px; }
+  .brand-logo { display: none; }
+  .brand-round { display: block; height: 36px; width: 36px; }
+  .brand-name { font-size: 14px; white-space: nowrap; }
+  .topbar-right { gap: 6px; }
+  .topbar-master { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.05; font-size: 11px; padding: 3px 9px; height: 34px; box-sizing: border-box; border-radius: 12px; }
+  .topbar-master span { display: block; }
+  .topbar-out { width: 34px; padding: 0; justify-content: center; }
+  .topbar-out span { display: none; }
+  .topbar-bell, .topbar-refresh { width: 32px; height: 32px; flex: 0 0 auto; }
+}
+@media (max-width: 360px) { .brand-sep, .brand-name { display: none; } }
+html, body { max-width: 100%; overflow-x: hidden; }
