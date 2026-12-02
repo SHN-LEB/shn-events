@@ -892,8 +892,8 @@ input[type="date"].input:not(:valid)::before, input[type="date"].input:invalid::
 .ct-banner.ok { background: #e9f7ee; color: #1a6b3e; border: 1px solid #bfe3cb; }
 .count-tbl tr[hidden] { display: none; }
 .count-tbl input[disabled] { background: #f3f3f3; color: #333; }
-.day-banner { background: #c4321c; color: #fff; border-radius: 10px; padding: 9px 12px; margin: 0 0 10px; font-size: 14px; }
-.day-banner .link-btn { color: #fff; text-decoration: underline; font-weight: 700; padding: 0 2px; }
+.day-banner { background: #fff4e5; color: #7a3d0a; border: 1px solid #f3c58f; border-radius: 10px; padding: 9px 12px; margin: 0 0 10px; font-size: 14px; }
+.day-banner .link-btn { color: #c2410c; text-decoration: underline; font-weight: 700; padding: 0 2px; }
 .day-flow .df-step { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; margin: 10px 0 0; padding: 14px 14px; border-radius: 14px; border: 2px solid var(--line); background: #fff; cursor: pointer; color: var(--ink); }
 .day-flow .df-step[disabled] { opacity: .45; cursor: default; }
 .day-flow .df-step.done { border-color: #bfe3cb; background: #f2fbf5; }
@@ -961,3 +961,18 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .switch-lbl { white-space: nowrap; }
 .set-actions { display: flex; justify-content: flex-end; gap: 10px; margin: 22px 0 8px; position: sticky; bottom: 0; padding: 10px 0; background: var(--bg, #f5f3ee); }
 @media (max-width: 640px) { .set-head { flex-direction: column; } .set-head .btn { align-self: flex-end; } }
+
+/* duplicate: what to copy (v1.25) */
+.copy-pick { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; margin: 4px 0 12px; }
+.copy-pick legend { font-weight: 700; font-size: 14px; padding: 0 4px; }
+.copy-opt { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; cursor: pointer; }
+.copy-opt input { width: 20px; height: 20px; margin: 1px 0 0; flex: none; }
+.copy-opt span { display: flex; flex-direction: column; }
+.copy-opt small { font-size: 12px; }
+
+/* Close day page (v1.25): cash, inventory, clock-out */
+.cd-step { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; padding: 12px 14px; border-radius: 14px; border: 2px solid var(--line); background: #fff; }
+.cd-step.done { border-color: #bfe3cb; background: #f2fbf5; }
+.cd-step.done .df-n { background: #1a7f45; }
+.cd-step .btn { flex: 0 0 auto; }
+@media (max-width: 420px) { .cd-step { flex-wrap: wrap; } .cd-step .btn { width: 100%; } }

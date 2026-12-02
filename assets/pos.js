@@ -195,6 +195,7 @@
     timers.push(setInterval(function () { if (current === pos) { flush(pos); } }, 20000));
     timers.push(setInterval(function () { if (current === pos) checkHeldApprovals(pos); }, 15000));
     timers.push(setInterval(function () { if (current === pos && pos.view !== 'checkout') refresh(pos); }, 120000));
+    timers.push(setInterval(function () { if (current === pos && !document.hidden) pullDay(pos); }, 45000));
     window.addEventListener('online', onOnline);
   }
 
@@ -335,8 +336,11 @@
       if ((next.type === 'sale' || next.type === 'return') && pos.data) {
         pos.data.recentSales = [res.sale].concat((pos.data.recentSales || []).filter(function (s) { return s.id !== res.sale.id; }));
       }
-      if (next.type === 'clock' && pos.data) pos.data.openShifts = res.openShifts;
-      if (next.type === 'day' && pos.data) pos.data.day = res.day;
+      if (next.type === 'clock' && pos.data) { pos.data.openShifts = res.openShifts; if (res.day) pos.data.day = res.day; }
+      if (next.type === 'day' && pos.data) {
+        pos.data.day = res.day;
+        if (res.day.stale && next.day.action === 'close' && current === pos) S.toast('Day ' + (next.day.day || '') + ' was already closed on another phone. This phone is up to date now.');
+      }
       if (pos.data) save(dataKey(pos.eventId), pos.data);
       if (current === pos) {
         if (!q2.some(function (x) { return !x.error; })) refresh(pos);
@@ -393,7 +397,7 @@
     if (pos.view === 'cash') return renderCash(pos);
     if (pos.view === 'demo') return renderDemo(pos);
     if (pos.view === 'customers') return renderCustomers(pos);
-    if (pos.view === 'opening') return renderOpening(pos);
+    if (pos.view === 'opening') { pos.view = 'home'; return renderHome(pos); } // v1.25: no Open the day page
     if (pos.view === 'closing') return renderClosing(pos);
     document.body.classList.remove('pos-checkout');
     var d = pos.data;
@@ -1613,23 +1617,44 @@
         if (dir === 'out' && !window.confirm('Clock out ' + name + '?')) return;
         var noteEl = Array.prototype.filter.call(box.querySelectorAll('[data-note-for]'), function (x) { return x.getAttribute('data-note-for') === name; })[0];
         var dayBefore = dayNow(pos);
-        enqueue(pos, { qid: 'C' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'clock', name: name, direction: dir,
-          clientTime: new Date().toISOString(), note: noteEl ? noteEl.value.trim() : '' });
-        // the first clock-in of the day opens the day
-        if (dir === 'in' && !dayBefore.open) {
-          enqueue(pos, { qid: 'D' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'day',
-            day: { action: 'open', by: name, notes: '', clientTime: new Date().toISOString() } });
+        var others = Object.keys(openShiftNames(pos)).filter(function (n) { return n !== name; });
+        // the last one out: the Close day page (close, skip with the manager, or stay clocked in); their clock-out happens there
+        if (dir === 'out' && dayBefore.open && !others.length && !pos.admin) {
+          var mod = document.getElementById('posModal');
+          if (mod) mod.remove();
+          pos.lastOut = { name: name, note: noteEl ? noteEl.value.trim() : '' };
+          pos.closeFresh = 0; pos.flow = 'closing';
+          go(pos, 'closing');
+          return;
         }
+        clockNow(pos, name, dir, noteEl ? noteEl.value.trim() : '');
         if (dir === 'out' && pos.seller === name) pos.seller = '';
-        // the last one out: offer to close the day
-        if (dir === 'out' && dayBefore.open && !Object.keys(openShiftNames(pos)).length && pos.view !== 'closing' && !pos.admin) {
-          setTimeout(function () { if (window.confirm('Nobody is clocked in now. Close the day?')) { pos.flow = 'closing'; go(pos, 'closing'); } }, 300);
-        }
         S.toast(name + (dir === 'in' ? ' clocked in.' : ' clocked out.'));
-        flush(pos);
         after(name, dir);
       };
     });
+  }
+
+  function clockNow(pos, name, dir, note, at) {
+    enqueue(pos, { qid: 'C' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'clock', name: name, direction: dir,
+      clientTime: at || new Date().toISOString(), note: note || '' });
+    flush(pos);
+  }
+
+  /* the day as the server sees it (counts and clock-ins from every phone); quiet when offline */
+  function pullDay(pos) {
+    if (!pos.data || pos.preview || pos.pullingDay) return Promise.resolve(false);
+    pos.pullingDay = true;
+    return req(pos, 'dayStatus').then(function (res) {
+      pos.pullingDay = false;
+      if (current !== pos || !res || !res.day) return false;
+      pos.data.day = res.day;
+      pos.data.openShifts = res.openShifts || [];
+      pos.offline = false;
+      save(dataKey(pos.eventId), pos.data);
+      redrawBanner(pos);
+      return true;
+    }, function () { pos.pullingDay = false; return false; });
   }
 
   /* "at 13:32" today, "Sun 22 Nov, 23:53" on an earlier day */
@@ -1659,7 +1684,7 @@
   function go(pos, view) { pos.view = view; render(pos); window.scrollTo(0, 0); }
 
   function pageTop(pos, title, right) {
-    var back = pos.flow ? '‹ ' + (pos.flow === 'opening' ? 'Open the day' : 'Close the day') : '‹ Home';
+    var back = pos.flow === 'closing' ? '‹ Close day' : '‹ Home';
     return '<div class="co-top"><button class="btn btn-ghost btn-sm" data-home>' + back + '</button><h2 class="page-title">' + S.esc(title) + '</h2>' + (right || '<span></span>') + '</div>' +
       (pos.flow ? '' : dayBanner(pos));
   }
@@ -1671,90 +1696,112 @@
   function backFromStep(pos) { go(pos, pos.flow || 'home'); }
 
   /* ---------------- opening and closing the day */
-  /* red banner on every page while the open day still misses its opening counts */
+  /* reminders at the top while something is missing: clock in (nobody is), count the cash, count the stock (not yet this day) */
+  function dayReminders(pos) {
+    if (!pos.data || pos.preview || pos.admin) return [];
+    var d = dayNow(pos), out = [];
+    if (!Object.keys(openShiftNames(pos)).length) out.push(['clock', 'Clock in']);
+    if (!d.opening.cash) out.push(['cash', 'Count the cash']);
+    if (!d.opening.stock) out.push(['count', 'Count the inventory']);
+    return out;
+  }
   function dayBanner(pos) {
-    if (!pos.data || pos.preview) return '';
-    var d = dayNow(pos);
-    if (!d.open) return '';
-    var miss = [];
-    if (!d.opening.cash) miss.push(['cash', 'count the cash']);
-    if (!d.opening.stock) miss.push(['count', 'count the stock']);
-    if (!miss.length) return '';
-    return '<div class="day-banner"><b>Day not fully opened:</b> ' + miss.map(function (m) {
+    var miss = dayReminders(pos);
+    return '<div id="dayBannerSlot">' + (miss.length ? '<div class="day-banner"><b>To do:</b> ' + miss.map(function (m) {
       return '<button class="link-btn" data-dayfix="' + m[0] + '">' + m[1] + '</button>';
-    }).join(' · ') + '</div>';
+    }).join(' · ') + '</div>' : '') + '</div>';
   }
   function wireBanner(pos, root) {
     Array.prototype.forEach.call(root.querySelectorAll('[data-dayfix]'), function (b) {
-      b.onclick = function () { pos.flow = 'opening'; go(pos, b.getAttribute('data-dayfix')); };
+      b.onclick = function () {
+        var k = b.getAttribute('data-dayfix');
+        pos.flow = null;
+        if (k === 'clock') return openStaff(pos, function () { render(pos); });
+        go(pos, k);
+      };
     });
+  }
+  function redrawBanner(pos) {
+    if (pos.view === 'home') return render(pos);
+    var slot = document.getElementById('dayBannerSlot');
+    if (!slot || pos.flow) return;
+    slot.outerHTML = dayBanner(pos);
+    var root = pos.el.querySelector('#pos');
+    if (root) wireBanner(pos, root);
   }
   function anyoneIn(pos) { return Object.keys(openShiftNames(pos)).length > 0; }
 
-  /* Open the day: 1 clock in (this opens the day: selling can start), 2 count the cash, 3 count the stock */
-  function renderOpening(pos) {
-    document.body.classList.remove('pos-checkout');
-    var root = pos.el.querySelector('#pos');
-    var d = dayNow(pos);
-    var inNow = d.open; // the first clock-in opens the day
-    var steps = [
-      ['clock', 'Clock in', inNow ? 'Done: the day is open, you can sell.' : 'Clocking in opens the day.', inNow],
-      ['cash', 'Count the cash', d.open && d.opening.cash ? 'Done.' : 'Count the drawer before or between sales.', d.open && d.opening.cash],
-      ['count', 'Count the stock', d.open && d.opening.stock ? 'Done.' : 'Count every game on the stand.', d.open && d.opening.stock]
-    ];
-    var allDone = steps.every(function (x) { return x[3]; });
-    root.innerHTML = '<div class="co day-flow">' +
-      '<h2 class="pm-title">Open day ' + (d.open ? d.number : d.next) + '</h2>' +
-      '<p class="muted center small">' + (allDone ? 'All done. Have a good day!' : 'Do the steps in this order.') + '</p>' +
-      steps.map(function (x, i) {
-        return '<button class="df-step' + (x[3] ? ' done' : '') + '" data-step="' + x[0] + '"' + (i > 0 && !inNow ? ' disabled' : '') + '>' +
-          '<span class="df-n">' + (x[3] ? '✓' : i + 1) + '</span><span class="df-t"><b>' + x[1] + '</b><span>' + x[2] + '</span></span><i>›</i></button>';
-      }).join('') +
-      '<button class="btn btn-accent btn-big btn-block" id="dfGo"' + (inNow ? '' : ' disabled') + ' style="margin-top:14px">' + (allDone ? 'Go to home' : 'Start selling') + '</button>' +
-      (inNow && !allDone ? '<p class="small muted center" style="margin-top:8px">A red banner reminds you of the counts still to do.</p>' : '') +
-      '</div>';
-    Array.prototype.forEach.call(root.querySelectorAll('[data-step]'), function (b) {
-      b.onclick = function () {
-        var k = b.getAttribute('data-step');
-        if (k === 'clock') return openStaff(pos, function () { renderOpening(pos); });
-        pos.flow = 'opening'; go(pos, k);
-      };
-    });
-    root.querySelector('#dfGo').onclick = function () { pos.flow = null; go(pos, 'home'); };
-  }
-
-  /* Close the day: the morning's steps in reverse (stock, cash, clock out), in any order; what is skipped is flagged in the report */
+  /* Close day: 1 count the cash, 2 count the inventory, 3 clock everyone out (checked live with the server), then close.
+     Opened from home, or when the last person clocks out: then they can also skip the closing (a break) with the manager's approval,
+     or cancel and stay clocked in. */
   function renderClosing(pos) {
     document.body.classList.remove('pos-checkout');
     var root = pos.el.querySelector('#pos');
+    var last = pos.lastOut;
+    // what the other phones did: fetched when the page opens (and again after a minute)
+    if (!pos.closeFresh || Date.now() - pos.closeFresh > 60000) {
+      root.innerHTML = '<div class="co day-flow"><h2 class="pm-title">Close day</h2><p class="muted center">Checking with the other phones…</p></div>';
+      pos.closeFresh = Date.now();
+      pullDay(pos).then(function (fresh) {
+        pos.closeOnline = fresh;
+        if (current !== pos || pos.view !== 'closing') return;
+        // someone else is still clocked in (on another phone): the last-out was not the last, just clock out
+        if (fresh && last && Object.keys(openShiftNames(pos)).filter(function (n) { return n !== last.name; }).length) {
+          var still = Object.keys(openShiftNames(pos)).filter(function (n) { return n !== last.name; });
+          clockNow(pos, last.name, 'out', last.note);
+          pos.lastOut = null; pos.flow = null;
+          S.toast(last.name + ' clocked out. ' + still.join(', ') + (still.length === 1 ? ' is' : ' are') + ' still clocked in.');
+          return go(pos, 'home');
+        }
+        renderClosing(pos);
+      });
+      return;
+    }
     var d = dayNow(pos);
-    if (!d.open) { pos.flow = null; return go(pos, 'home'); }
-    var stillIn = Object.keys(openShiftNames(pos));
-    var who = pos.closeBy || '';
+    if (!d.open) {
+      if (last) { clockNow(pos, last.name, 'out', last.note); S.toast(last.name + ' clocked out.'); }
+      pos.lastOut = null; pos.flow = null;
+      if (!last) S.toast('The day is already closed.');
+      return go(pos, 'home');
+    }
+    var online = !!pos.closeOnline;
+    var open = openShiftNames(pos);
+    var stillIn = Object.keys(open);
+    var who = pos.closeBy || (last ? last.name : '');
     var steps = [
-      ['count', 'Count the stock', d.closing.stock],
-      ['cash', 'Count the cash', d.closing.cash],
-      ['out', 'Clock everyone out', !stillIn.length]
+      ['cash', 'Count the cash', d.closing.cash, d.closing.cash ? 'Counted.' : 'Count the drawer.'],
+      ['count', 'Count the inventory', d.closing.stock, d.closing.stock ? 'Counted.' : 'Count every game on the stand.'],
+      ['out', 'Clock everyone out', !stillIn.length, !stillIn.length ? 'Nobody is clocked in.' : S.esc(stillIn.join(', ')) + (stillIn.length === 1 ? ' is' : ' are') + ' still clocked in.']
     ];
     var skipped = [];
-    if (!d.closing.stock) skipped.push('closing stock count');
     if (!d.closing.cash) skipped.push('closing cash count');
-    if (!d.opening.stock) skipped.push('opening stock count');
-    if (!d.opening.cash) skipped.push('opening cash count');
+    if (!d.closing.stock) skipped.push('closing stock count');
     root.innerHTML = '<div class="co day-flow">' +
-      '<div class="co-top"><button class="btn btn-ghost btn-sm" id="dfBack">‹ Home</button><h2 class="page-title">Close day ' + d.number + '</h2><span></span></div>' +
+      '<div class="co-top">' + (last ? '<span></span>' : '<button class="btn btn-ghost btn-sm" id="dfBack">‹ Home</button>') +
+      '<h2 class="page-title">Close day ' + d.number + '</h2><span></span></div>' +
+      (last ? '<p class="muted center small" style="margin-top:0">' + S.esc(last.name) + ' is the last one clocked in.</p>' : '') +
+      (online ? '' : '<div class="pay-status owed"><span><b>No internet.</b> You can count the cash and the inventory now, even offline. Then connect to the internet to press Close day.' +
+        '<br><button class="btn btn-ghost btn-sm" id="dfRetry" style="margin-top:8px">Try again</button></span></div>') +
       steps.map(function (x, i) {
-        var sub = x[2] ? 'Done.' : x[0] === 'out' ? S.esc(stillIn.join(', ')) + (stillIn.length === 1 ? ' is' : ' are') + ' still clocked in.' : 'Not done yet.';
-        return '<button class="df-step' + (x[2] ? ' done' : '') + '" data-cstep="' + x[0] + '"><span class="df-n">' + (x[2] ? '✓' : i + 1) + '</span>' +
-          '<span class="df-t"><b>' + x[1] + '</b><span>' + sub + '</span></span><i>›</i></button>';
+        var btn = x[2] ? '' : x[0] === 'out' ? '<button class="btn btn-primary btn-sm" data-cstep="out">Clock out ' + (stillIn.length === 1 ? S.esc(stillIn[0]) : 'everyone') + '</button>'
+          : '<button class="btn btn-primary btn-sm" data-cstep="' + x[0] + '">' + (x[0] === 'cash' ? 'Count the cash' : 'Count the inventory') + '</button>';
+        return '<div class="cd-step' + (x[2] ? ' done' : '') + '"><span class="df-n">' + (x[2] ? '✓' : i + 1) + '</span>' +
+          '<span class="df-t"><b>' + x[1] + '</b><span>' + x[3] + '</span></span>' + btn + '</div>';
       }).join('') +
       '<section class="co-card" style="margin-top:14px"><h3>Who is closing the day?</h3><div class="sellers">' + pos.data.staff.map(function (n) {
         return '<button class="seller' + (who === n ? ' active' : '') + '" data-closer="' + S.esc(n) + '">' + S.esc(n) + '</button>';
       }).join('') + '</div>' +
       '<div class="field" style="margin-top:12px"><label for="dayNotes">Notes for the day (optional)</label><textarea class="input" id="dayNotes" rows="3" placeholder="Weather, crowd, what sold, problems, what to bring tomorrow…">' + S.esc(pos.closeNotes || '') + '</textarea></div></section>' +
       (skipped.length ? '<div class="pay-status owed"><span>Not done: <b>' + S.esc(skipped.join(', ')) + '</b>. You can still close the day; it will be flagged in the report.</span></div>' : '') +
-      '<div id="dayErr"></div><button class="btn btn-accent btn-big btn-block" id="dayGo">' + (skipped.length || stillIn.length ? 'Close day anyway' : 'Close day') + '</button></div>';
-    root.querySelector('#dfBack').onclick = function () { pos.flow = null; go(pos, 'home'); };
+      '<div id="dayErr"></div><button class="btn btn-accent btn-big btn-block" id="dayGo"' + (online ? '' : ' disabled') + '>Close day ' + d.number + ' and share the summary</button>' +
+      (last ? '<button class="btn btn-ghost btn-block" id="daySkip" style="margin-top:10px">Skip day closing (manager PIN)</button>' +
+        '<p class="small muted center" style="margin:4px 0 0">For a break: the day stays open and ' + S.esc(last.name) + ' is clocked out.</p>' +
+        '<button class="btn btn-ghost btn-block" id="dayCancel" style="margin-top:10px">Cancel: stay clocked in</button>' : '') +
+      '</div>';
+    var back = root.querySelector('#dfBack');
+    if (back) back.onclick = function () { pos.flow = null; go(pos, 'home'); };
+    var retry = root.querySelector('#dfRetry');
+    if (retry) retry.onclick = function () { pos.closeFresh = 0; flush(pos); renderClosing(pos); };
     root.querySelector('#dayNotes').oninput = function () { pos.closeNotes = this.value; };
     Array.prototype.forEach.call(root.querySelectorAll('[data-closer]'), function (b) {
       b.onclick = function () { pos.closeBy = b.getAttribute('data-closer'); renderClosing(pos); };
@@ -1763,27 +1810,42 @@
       b.onclick = function () {
         var k = b.getAttribute('data-cstep');
         if (k !== 'out') { pos.flow = 'closing'; return go(pos, k); }
-        if (!stillIn.length) return;
         if (!window.confirm('Clock out ' + stillIn.join(', ') + ' now?')) return;
         var t = new Date().toISOString();
         stillIn.forEach(function (n) {
-          enqueue(pos, { qid: 'C' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'clock', name: n, direction: 'out', clientTime: t, note: 'Clocked out at Close day' });
+          if (last && n === last.name) { clockNow(pos, n, 'out', [last.note, 'Clocked out at Close day'].filter(Boolean).join(' | '), t); pos.lastOut = last = null; }
+          else clockNow(pos, n, 'out', 'Clocked out at Close day', t);
         });
-        flush(pos);
         S.toast('Clocked out: ' + stillIn.join(', ') + '.');
         renderClosing(pos);
       };
     });
+    var cancel = root.querySelector('#dayCancel');
+    if (cancel) cancel.onclick = function () { pos.lastOut = null; pos.flow = null; S.toast(last.name + ' stays clocked in.'); go(pos, 'home'); };
+    var skip = root.querySelector('#daySkip');
+    if (skip) skip.onclick = function () {
+      askManagerPin(pos, 'Skip closing day ' + d.number + ' (everyone is clocking out for a break).', function (code) {
+        var t = new Date().toISOString();
+        clockNow(pos, last.name, 'out', last.note, t);
+        enqueue(pos, { qid: 'D' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'day',
+          day: { action: 'skip', day: d.number, by: last.name, approval: code, clientTime: t } });
+        flush(pos);
+        S.toast('Day ' + d.number + ' stays open. ' + last.name + ' clocked out.');
+        pos.lastOut = null; pos.flow = null; pos.closeBy = '';
+        go(pos, 'home');
+      }, { kind: 'Skip closing', amount: 0, by: last.name });
+    };
     root.querySelector('#dayGo').onclick = function () {
-      if (!pos.closeBy) { root.querySelector('#dayErr').innerHTML = '<div class="form-error">Tap your name.</div>'; return; }
-      var also = stillIn.length ? stillIn.join(', ') + ' will stay clocked in. ' : '';
-      if ((skipped.length || stillIn.length) && !window.confirm(also + (skipped.length ? 'Not done: ' + skipped.join(', ') + '. ' : '') + 'Close the day anyway?')) return;
-      var who2 = pos.closeBy, dayNo = d.number;
+      if (!pos.closeBy && !who) { root.querySelector('#dayErr').innerHTML = '<div class="form-error">Tap your name.</div>'; return; }
+      var others = stillIn.filter(function (n) { return !last || n !== last.name; });
+      if ((skipped.length || others.length) && !window.confirm((others.length ? others.join(', ') + ' will stay clocked in. ' : '') + (skipped.length ? 'Not done: ' + skipped.join(', ') + '. ' : '') + 'Close the day anyway?')) return;
+      var who2 = pos.closeBy || who, dayNo = d.number, t = new Date().toISOString();
+      if (last) clockNow(pos, last.name, 'out', [last.note, 'Clocked out at Close day'].filter(Boolean).join(' | '), t);
       saveDemo(pos, who2, true); sendRefills(pos, who2); drop('shn-countdraft-' + pos.eventId); pos.countState = null; // demo counter + refill requests go with the day, then reset
       enqueue(pos, { qid: 'D' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'day',
-        day: { action: 'close', by: who2, notes: (pos.closeNotes || '').trim(), skipped: skipped.concat(stillIn.length ? ['clock-out of ' + stillIn.join(', ')] : []),
-          clientTime: new Date().toISOString() } });
-      pos.flow = null; pos.closeBy = ''; pos.closeNotes = '';
+        day: { action: 'close', day: dayNo, by: who2, notes: (pos.closeNotes || '').trim(), skipped: skipped.concat(others.length ? ['clock-out of ' + others.join(', ')] : []),
+          clientTime: t } });
+      pos.flow = null; pos.closeBy = ''; pos.closeNotes = ''; pos.lastOut = null;
       go(pos, 'home');
       flush(pos);
       var m2 = modal('<div class="pay-head"><h2>Day ' + dayNo + ' closed</h2><button class="link-btn" data-close>Done</button></div>' +
@@ -1798,7 +1860,6 @@
     };
   }
 
-  /* day state as the server knows it, plus what is still waiting on this phone */
   function dayNow(pos) {
     var d = JSON.parse(JSON.stringify(pos.data.day || { open: false, number: 0, next: 1, counts: {} }));
     d.counts = d.counts || {};
@@ -1807,8 +1868,9 @@
     d.closing = d.closing || (d.open ? { cash: !!d.counts.cash, stock: !!d.counts.stock } : {});
     queue(pos).forEach(function (x) {
       if (x.error) return;
-      if (x.type === 'day' && x.day.action === 'open' && !d.open) { d.open = true; d.number = d.next; d.countsFor = 'Closing'; d.openedAt = x.day.clientTime; d.closing = {}; }
-      if (x.type === 'day' && x.day.action === 'close' && d.open) { d.open = false; d.next = d.number + 1; d.countsFor = 'Opening'; d.opening = {}; d.closing = {}; }
+      // the server opens the day at the first clock-in: predicted here while the clock-in waits to be sent
+      if (x.type === 'clock' && x.direction === 'in' && !d.open) { d.open = true; d.number = d.next; d.countsFor = 'Closing'; d.openedAt = x.clientTime; d.closing = {}; }
+      if (x.type === 'day' && x.day.action === 'close' && d.open && (x.day.day == null || Number(x.day.day) === d.number)) { d.open = false; d.next = d.number + 1; d.countsFor = 'Opening'; d.opening = {}; d.closing = {}; }
       var pur = x.type === 'count' ? x.count.purpose : x.type === 'cash' && x.cash.kind === 'count' ? x.cash.purpose : '';
       var k = x.type === 'count' ? 'stock' : 'cash';
       if (pur === 'Opening') d.opening[k] = true;
@@ -1850,8 +1912,6 @@
     var root = pos.el.querySelector('#pos');
     var d = dayNow(pos);
     pos.flow = null;
-    // the day isn't open yet: the Open the day checklist comes first
-    if (!d.open && !pos.preview && !pos.skipOpening) { pos.view = 'opening'; return renderOpening(pos); }
     var when = function (v) { return v ? (String(v).indexOf('T') > 0 ? new Date(v).toTimeString().slice(0, 5) : String(v).slice(11, 16)) : ''; };
     var mark = function (ok) { return ok ? '<span class="ok">✓</span>' : '<span class="no">–</span>'; };
     var cash = expectedNow(pos), warn = pos.data.cashWarn || {};
@@ -1860,9 +1920,9 @@
     root.innerHTML =
       '<div class="home">' +
       '<div class="day-strip' + (d.open ? ' open' : '') + '">' +
-      '<div class="ds-main"><b>' + (d.open ? 'Day ' + d.number + ' open since ' + when(d.openedAt) : 'Day not started') + '</b>' +
-      '<div class="small">' + (d.open ? 'Closing counts' : 'Opening counts') + ': cash ' + mark(d.counts.cash) + ' · stock ' + mark(d.counts.stock) + '</div></div>' +
-      '<button class="btn ' + (d.open ? 'btn-ghost' : 'btn-primary') + ' btn-sm" id="dayBtn">' + (d.open ? 'Close day' : 'Open the day') + '</button></div>' +
+      '<div class="ds-main"><b>' + (d.open ? 'Day ' + d.number + ' · since ' + when(d.openedAt) : 'Day ' + d.next + ' starts at the first clock-in') + '</b>' +
+      '<div class="small">Counts today: cash ' + mark(d.opening.cash) + ' · inventory ' + mark(d.opening.stock) + '</div></div>' +
+      (d.open ? '<button class="btn btn-ghost btn-sm" id="dayBtn">Close day</button>' : '') + '</div>' +
       dayBanner(pos) +
       (tooMuch ? '<div class="cash-warn"><b>Too much cash in the drawer.</b> Ask your manager to collect it, then submit a handover in Cash count.</div>' : '') +
       errorSlot(pos) +
@@ -1877,7 +1937,8 @@
     Array.prototype.forEach.call(root.querySelectorAll('[data-go]'), function (b) {
       b.onclick = function () { var v = b.getAttribute('data-go'); go(pos, v === 'pos' ? 'products' : v); };
     });
-    root.querySelector('#dayBtn').onclick = function () { pos.flow = d.open ? 'closing' : null; pos.skipOpening = false; go(pos, d.open ? 'closing' : 'opening'); };
+    var dayBtn = root.querySelector('#dayBtn');
+    if (dayBtn) dayBtn.onclick = function () { pos.lastOut = null; pos.closeFresh = 0; pos.flow = 'closing'; go(pos, 'closing'); };
     wireBanner(pos, root);
     wireErrorSlot(pos, root);
     drawSync(pos);
@@ -1906,61 +1967,6 @@
     };
   }
 
-  function openDayDialog(pos) {
-    var d = dayNow(pos);
-    var action = d.open ? 'close' : 'open';
-    var who = '';
-    var missing = [];
-    if (!d.counts.cash) missing.push('cash');
-    if (!d.counts.stock) missing.push('stock');
-    var stillIn = d.open ? Object.keys(openShiftNames(pos)) : [];
-    var m = modal(
-      '<div class="pay-head"><h2>' + (d.open ? 'Close day ' + d.number : 'Start day ' + d.next) + '</h2><button class="link-btn" data-close>Cancel</button></div>' +
-      (stillIn.length ? '<div class="pay-status owed" id="stillIn"><span><b>' + S.esc(stillIn.join(', ')) + '</b> ' + (stillIn.length === 1 ? 'is' : 'are') + ' still clocked in. Clock out before closing?' +
-        '<br><button class="btn btn-ghost btn-sm" id="clockAllOut" style="margin-top:8px">Clock out ' + (stillIn.length === 1 ? S.esc(stillIn[0]) : 'everyone') + ' now</button></span></div>' : '') +
-      (missing.length
-        ? '<div class="pay-status owed"><span>No ' + (d.open ? 'closing' : 'opening') + ' ' + missing.join(' or ') + ' count yet. You can still ' + (d.open ? 'close' : 'start') + ' the day, but the report will have gaps.</span></div>'
-        : '<div class="pay-status good"><span>Cash and stock counted. Ready.</span></div>') +
-      '<h3 class="rs-title">Who is ' + (d.open ? 'closing' : 'starting') + ' the day?</h3><div id="dayWho">' + namePicker(pos, '', 'dayNames') + '</div>' +
-      (d.open ? '<div class="field" style="margin-top:12px"><label for="dayNotes">Notes for the day (optional)</label><textarea class="input" id="dayNotes" rows="3" placeholder="Weather, crowd, what sold, problems, what to bring tomorrow…"></textarea></div>' : '') +
-      '<div id="dayErr"></div>' +
-      '<button class="btn btn-accent btn-big btn-block" id="dayGo">' + (d.open ? 'Close day' : 'Start day') + '</button>');
-    function wire() { wirePicker(pos, m.el, function (n) { who = n; }, function () { m.el.querySelector('#dayWho').innerHTML = namePicker(pos, who, 'dayNames'); wire(); }); }
-    wire();
-    var cao = m.el.querySelector('#clockAllOut');
-    if (cao) cao.onclick = function () {
-      var t = new Date().toISOString();
-      stillIn.forEach(function (n) {
-        enqueue(pos, { qid: 'C' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'clock', name: n, direction: 'out', clientTime: t, note: 'Clocked out at Close day' });
-      });
-      flush(pos);
-      m.el.querySelector('#stillIn').outerHTML = '<div class="pay-status good"><span>' + S.esc(stillIn.join(', ')) + ' clocked out.</span></div>';
-      S.toast('Clocked out: ' + stillIn.join(', ') + '.');
-    };
-    m.el.querySelector('#dayGo').onclick = function () {
-      if (!who) { m.el.querySelector('#dayErr').innerHTML = '<div class="form-error">Pick your name.</div>'; return; }
-      var dayNo = d.open ? d.number : d.next;
-      var notesEl = m.el.querySelector('#dayNotes');
-      if (action === 'close') { saveDemo(pos, who, true); sendRefills(pos, who); drop('shn-countdraft-' + pos.eventId); pos.countState = null; } // demo counter + refill requests go with the day, then reset
-      enqueue(pos, { qid: 'D' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'day',
-        day: { action: action, by: who, notes: notesEl ? notesEl.value.trim() : '', clientTime: new Date().toISOString() } });
-      m.close();
-      render(pos);
-      flush(pos);
-      if (action === 'open') { S.toast('Day started.'); return; }
-      var m2 = modal('<div class="pay-head"><h2>Day ' + dayNo + ' closed</h2><button class="link-btn" data-close>Done</button></div>' +
-        '<p class="muted" style="margin-top:0">The report is in the event sheet (Days tab). Share the day\'s summary with the team:</p>' +
-        '<button class="btn btn-accent btn-big btn-block" id="shareDay">Share summary on WhatsApp</button>');
-      m2.el.querySelector('#shareDay').onclick = function () {
-        var b = this; b.disabled = true; b.textContent = 'Preparing…';
-        // wait until the close is sent, so the summary has the final figures
-        waitQueue(pos, 15000).then(function () {
-          return shareSummary({ eventId: pos.eventId, token: pos.token, day: dayNo });
-        }).then(function () { m2.close(); }, function () { b.disabled = false; b.textContent = 'Share summary on WhatsApp'; });
-      };
-    };
-  }
-
   /* ---------------- clock in / out page */
   function renderClock(pos) {
     var root = pos.el.querySelector('#pos');
@@ -1971,14 +1977,15 @@
 
   /* ---------------- purpose of a count */
   /* a count is the day's opening count until it has one (cash and stock each), then a spot check or the closing count */
-  function isOpeningCount(pos, kind) { var d = dayNow(pos); return !d.open || !d.opening[kind]; }
+  function isOpeningCount(pos, kind) { var d = dayNow(pos); return pos.flow !== 'closing' && (!d.open || !d.opening[kind]); }
   function purposeHtml(pos, current, kind) {
-    if (isOpeningCount(pos, kind)) return '<div class="purpose"><span class="pill pill-upcoming">Opening count</span> <span class="small muted">Part of opening the day</span></div>';
+    if (pos.flow === 'closing') return '<div class="purpose"><span class="pill pill-upcoming">Closing count</span> <span class="small muted">Part of closing the day</span></div>';
+    if (isOpeningCount(pos, kind)) return '<div class="purpose"><span class="pill pill-upcoming">Opening count</span> <span class="small muted">First count of the day</span></div>';
     return '<div class="seg seg2" id="purposeSeg">' + [['Spot', 'Spot check'], ['Closing', 'Closing count']].map(function (x) {
       return '<button data-purpose="' + x[0] + '" class="' + (current === x[0] ? 'active' : '') + '">' + x[1] + '</button>';
     }).join('') + '</div>';
   }
-  function purposeOf(pos, chosen, kind) { return isOpeningCount(pos, kind) ? 'Opening' : (chosen || 'Spot'); }
+  function purposeOf(pos, chosen, kind) { return pos.flow === 'closing' ? 'Closing' : isOpeningCount(pos, kind) ? 'Opening' : (chosen || 'Spot'); }
   function wirePurpose(root, st) {
     Array.prototype.forEach.call(root.querySelectorAll('[data-purpose]'), function (b) {
       b.onclick = function () {
@@ -2250,7 +2257,7 @@
         ? '<div class="cash-res good">✓ Correct</div>'
         : '<div class="cash-res bad">✗ Variance: ' + [du ? 'USD ' + (du > 0 ? '+' : '−') + S.money(Math.abs(du)) : '', dl ? 'LBP ' + (dl > 0 ? '+' : '−') + S.num(Math.abs(dl)) : ''].filter(Boolean).join(' · ') + '</div>';
       root.querySelector('#cashSave').textContent = 'Saved. Back to home';
-      root.querySelector('#cashSave').textContent = pos.flow ? 'Saved. Back to ' + (pos.flow === 'opening' ? 'Open the day' : 'Close the day') : 'Saved. Back to home';
+      root.querySelector('#cashSave').textContent = pos.flow === 'closing' ? 'Saved. Back to Close day' : 'Saved. Back to home';
       root.querySelector('#cashSave').onclick = function () { pos.cashState = null; backFromStep(pos); };
     };
   }

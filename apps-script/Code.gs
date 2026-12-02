@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.24.0';
+const APP_VERSION = '1.25.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -164,7 +164,7 @@ function setup() {
   // lock the protected ranges of every event sheet already made, and add its Info and Break-even tabs
   listEvents_().forEach(function (ev) {
     if (!ev.sheetId) return;
-    try { const ess = SpreadsheetApp.openById(ev.sheetId); relockSheet_(ess); formatEventSheet_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
+    try { const ess = SpreadsheetApp.openById(ev.sheetId); protectEvent_(ess); formatEventSheet_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
   });
 
@@ -209,6 +209,7 @@ function lateTab_(ss, name) {
   if (!sh) {
     sh = ss.insertSheet(name);
     writeHeader_(sh, LATE_TABS[name]);
+    try { protectTable_(sh, 'Written by the app'); } catch (e) { /* protection is a nicety */ }
   }
   return sh;
 }
@@ -351,7 +352,8 @@ function route_(req) {
     case 'approvalStatus': requireEventAccess_(req, req.eventId); return { approvals: approvalStatus_(req.eventId, req.ids || []) };
     case 'listApprovals': requireAdmin_(req); return { approvals: listApprovals_() };
     case 'decideApproval': requireAdmin_(req); return { approvals: decideApproval_(req.id, req.decision) };
-    case 'clock': requireEventAccess_(req, req.eventId); return { openShifts: clock_(req.eventId, req.name, req.direction, req.clientTime, req.note) };
+    case 'clock': { requireEventAccess_(req, req.eventId); const r = clock_(req.eventId, req.name, req.direction, req.clientTime, req.note); return { openShifts: r.openShifts, day: r.day }; }
+    case 'dayStatus': requireEventAccess_(req, req.eventId); return dayStatus_(req.eventId);
     case 'voidSale': requireAdmin_(req); return { sale: voidSale_(req.eventId, req.saleId, req.reason) };
     case 'recordReturn': requireEventAccess_(req, req.eventId); return { sale: recordReturn_(req.eventId, req.ret) };
     case 'logError': logError_(req.error || {}); return {};
@@ -368,7 +370,7 @@ function route_(req) {
     case 'pnl': requireAdmin_(req); return { pnl: pnl_(req.id, req.writeSheet !== false) };
     // promoters
     case 'listProjects': requireAdmin_(req); return { projects: listProjects_() };
-    case 'createProject': requireAdmin_(req); return createProject_(req.name, req.copyFrom);
+    case 'createProject': requireAdmin_(req); return createProject_(req.name, req.copyFrom, req.copy);
     case 'getProject': requireAdmin_(req); return { project: getProject_(req.id) };
     case 'savePromoter': requireAdmin_(req); return { project: savePromoter_(req.id, req.promoter || {}) };
     case 'saveLocation': requireAdmin_(req); return { project: saveLocation_(req.id, req.location || {}) };
@@ -554,11 +556,37 @@ function createEvent_(req, extra) {
 }
 
 /* Copy of an event as a new draft: same info and break-even; products, quantities, demo units and staff are copied at launch. */
+/* v1.25: the duplicate dialog ticks what to copy (none by default). The Info page parts and the break-even are copied now;
+   the sheet parts (products, quantities, demo units, materials, consignment, staff, settings) at launch: they are kept with the
+   draft as "sourceId#part+part". Without a list (older pages): everything, as before. */
+const EVENT_SHEET_PARTS = ['products', 'qty', 'demo', 'materials', 'consignment', 'staff', 'settings'];
 function duplicateEvent_(req) {
   const src = rowToEvent_(findEventRow_(req.id).values);
-  const copyFrom = isDraft_(src) ? src.copyFrom : src.id;
+  const c = req.copy && typeof req.copy === 'object' ? req.copy : null;
+  const all = !c;
+  const want = function (k) { return all ? k !== 'settings' : !!c[k]; };
+  const srcInfo = src.info || {};
+  const info = {};
+  if (want('info')) INFO_FIELDS.forEach(function (k) { if (k !== 'openingHours' && srcInfo[k] != null) info[k] = srcInfo[k]; });
+  if (all) Object.keys(srcInfo).forEach(function (k) { info[k] = srcInfo[k]; });
+  if (want('targets')) { if (srcInfo.targets) info.targets = srcInfo.targets; if (srcInfo.focusGames) info.focusGames = srcInfo.focusGames; }
+  // a draft copies from what it was going to copy from
+  const base = isDraft_(src) ? copySource_(src.copyFrom) : { id: src.id, parts: null };
+  let parts = EVENT_SHEET_PARTS.filter(want);
+  if (parts.indexOf('qty') >= 0 && parts.indexOf('products') < 0) parts = parts.filter(function (k) { return k !== 'qty'; });
+  if (base.parts) parts = parts.filter(function (k) { return base.parts.indexOf(k) >= 0; });
+  const copyFrom = base.id && parts.length ? base.id + (all && !base.parts ? '' : '#' + parts.join('+')) : '';
   return createEvent_({ name: req.name, type: src.type, venue: req.venue != null ? req.venue : src.venue, startDate: req.startDate, endDate: req.endDate },
-    { info: src.info || {}, breakeven: src.breakeven, copyFrom: copyFrom });
+    { info: info, breakeven: want('breakeven') ? src.breakeven : null, copyFrom: copyFrom });
+}
+
+/* "abc123" (older drafts: everything but the settings) or "abc123#products+staff" */
+function copySource_(copyFrom) {
+  const s = String(copyFrom || '');
+  if (!s) return { id: '', parts: [] };
+  const i = s.indexOf('#');
+  if (i < 0) return { id: s, parts: null };
+  return { id: s.slice(0, i), parts: s.slice(i + 1).split('+').filter(Boolean) };
 }
 
 function deleteDraft_(id) {
@@ -764,7 +792,8 @@ function launchEvent_(id) {
     ev.openingHours = (ev.info && ev.info.openingHours) || '';
     buildEventSheet_(ss, ev, catalogue);
     if (ev.copyFrom) {
-      try { copyFromEvent_(ev.copyFrom, ss); } catch (e) { console.error(e); }
+      const cs = copySource_(ev.copyFrom);
+      try { copyFromEvent_(cs.id, ss, cs.parts); } catch (e) { logError_(e, { where: 'copy from event at launch' }); }
     }
     found.sheet.getRange(found.row, 7, 1, 3).setValues([['Open', ss.getUrl(), ss.getId()]]);
     ev.sheetId = ss.getId();
@@ -776,24 +805,39 @@ function launchEvent_(id) {
 }
 
 /* products with their opening and demo quantities, external products and the staff list of an earlier event */
-function copyFromEvent_(srcId, ss) {
+function copyFromEvent_(srcId, ss, parts) {
   const src = rowToEvent_(findEventRow_(srcId).values);
   if (!src.sheetId) return;
+  const has = function (k) { return parts ? parts.indexOf(k) >= 0 : k !== 'settings'; };
   const from = SpreadsheetApp.openById(src.sheetId);
   const lst = from.getSheetByName('Listing').getDataRange().getValues().slice(1);
-  const prods = lst.filter(function (r) { return String(r[4] || '').trim(); }).map(function (r) { return [r[4], r[5], r[6]]; });
+  // products: the list, its opening quantities (only with the list), its demo units (a product with demo units comes along for them)
+  const prods = lst.filter(function (r) { return String(r[4] || '').trim() && (has('products') || (has('demo') && Number(r[6]) > 0)); })
+    .map(function (r) { return [r[4], has('products') && has('qty') ? r[5] : '', has('demo') ? r[6] : '']; });
   const K = CONS_COL - 1;
-  const ext = lst.filter(function (r) { return String(r[K] || '').trim(); }).map(function (r) { return r.slice(K, K + 10); });
+  const ext = has('consignment') ? lst.filter(function (r) { return String(r[K] || '').trim(); }).map(function (r) {
+    const x = r.slice(K, K + 10);
+    if (!has('qty')) x[4] = '';
+    if (!has('demo')) x[5] = '';
+    return x;
+  }) : [];
   const to = ss.getSheetByName('Listing');
   if (prods.length) to.getRange(2, 5, prods.length, 3).setValues(prods);
   const M = MAT_COL - 1;
-  const mats = lst.filter(function (r) { return String(r[M] || '').trim(); }).map(function (r) { return r.slice(M, M + 3); });
+  const mats = has('materials') ? lst.filter(function (r) { return String(r[M] || '').trim(); }).map(function (r) { return r.slice(M, M + 3); }) : [];
   if (mats.length) to.getRange(2, MAT_COL, mats.length, 3).setValues(mats);
   if (ext.length) {
     to.getRange(2, CONS_COL + 1, ext.length, 1).setNumberFormat('@');
     to.getRange(2, CONS_COL, ext.length, 10).setValues(ext);
   }
-  const staff = readStaff_(from);
+  if (has('settings')) {
+    const s0 = readEventSettings_(src.sheetId), map = {};
+    ['Exchange Rate (LBP per USD)', 'Opening Cash USD', 'Opening Cash LBP', 'Max Discount %', 'Commission Threshold (USD)',
+      'Daily Target Qty', 'Daily Target Sales (USD)', 'Manager PIN'].forEach(function (k) { if (s0[k] !== undefined && s0[k] !== '') map[k] = s0[k]; });
+    setEventSettings_(ss, map);
+    formatSettingValues_(ss.getSheetByName('Settings'));
+  }
+  const staff = has('staff') ? readStaff_(from).filter(function (p) { return p.active; }) : [];
   if (staff.length) {
     ss.getSheetByName('Settings').getRange(2, STAFF_COL, staff.length, 5).setValues(staff.map(function (p) {
       return [p.name, p.hourlyRate, p.commissionUnder, p.commissionOver, p.active ? 'Y' : 'N'];
@@ -979,20 +1023,7 @@ function buildInventoryTabs_(ss, catalogue) {
     ss.getSheetByName(a[0]).getRange(2, a[1], MAX_ROWS, a[2] - a[1] + 1).setFontColor('#6b6b6b').setFontStyle('italic');
   });
 
-  // warn before anyone edits formulas, headers or the event ID (edits stay possible after confirming)
-  const warn = function (range, why) { lockProtection_(range.protect().setDescription(why)); };
-  AUTO_COLS.forEach(function (a) {
-    warn(ss.getSheetByName(a[0]).getRange(1, a[1], MAX_ROWS + 1, a[2] - a[1] + 1), 'Filled automatically from the product name');
-  });
-  warn(lst.getRange(1, ALL_NAMES_COL, MAX_ROWS + 1, 1), 'Automatic list for the Stock Moves dropdown');
-  EVENT_TABS.map(function (t) { return t[0]; }).forEach(function (t) {
-    const sh = ss.getSheetByName(t);
-    warn(sh.getRange(1, 1, 1, sh.getMaxColumns()), 'Column headers used by the app');
-  });
-  warn(set.getRange(2, 1, 1, 3), 'Event ID: do not change');
-  ['Sales', 'Shifts', 'Cash', 'Counts', 'Days', 'Customers', 'Refills', 'Demos'].forEach(function (t) {
-    warn(ss.getSheetByName(t).getRange(2, 1, MAX_ROWS, ss.getSheetByName(t).getMaxColumns()), 'Written by the app');
-  });
+  protectEvent_(ss); // headers locked, app-written rows warned
 
   // safety net: a name that no longer matches (catalogue edited) turns red
   lst.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule()
@@ -1836,59 +1867,103 @@ function dayAction_(id, d) {
     const by = String(d.by || '').trim().slice(0, 80);
     const t = when_(d.clientTime);
     const stamp = nowStamp_(t);
-    const cashRows = needTab_(ss, 'Cash').getDataRange().getValues().slice(1);
-    const countRows = needTab_(ss, 'Counts').getDataRange().getValues().slice(1);
-    if (d.action === 'open') {
-      if (state.open) return dayState_(ss); // already open (e.g. sent twice)
-      const oc = latestCash_(cashRows, state.next, 'Opening');
-      const os = latestStock_(countRows, state.next, 'Opening');
-      const r = sh.getLastRow() + 1;
-      sh.getRange(r, 1, 1, 6).setNumberFormat('@');
-      sh.getRange(r, 20).setNumberFormat('@');
-      sh.getRange(r, 1, 1, 20).setValues([[String(state.next), stamp.slice(0, 10), stamp, by, '', '',
-        oc ? oc[10] : '', oc ? oc[11] : '', os ? os.net : '', '', '', '', '', '', '', '', '', '', '', 'Open']]);
+    // v1.25: only a clock-in opens a day (an "open" still waiting on an older phone does nothing)
+    if (d.action === 'open') return dayState_(ss);
+    if (d.action === 'close') {
+      if (!state.open) return Object.assign(dayState_(ss), { stale: true });
+      // a phone that is behind cannot close a day another phone started
+      if (d.day != null && d.day !== '' && Number(d.day) !== state.number) return Object.assign(dayState_(ss), { stale: true });
+      const skipped = (Array.isArray(d.skipped) ? d.skipped : []).map(function (x) { return String(x).slice(0, 60); }).slice(0, 6);
+      closeDay_(id, ss, state, stamp, by, String(d.notes || '').slice(0, 1000), skipped);
       return dayState_(ss);
     }
-    if (d.action === 'close') {
-      if (!state.open) return dayState_(ss);
-      const rows = sh.getDataRange().getValues();
-      const rowIdx = rows.length; // last row is the open day
-      const day = state.number;
-      const cc = latestCash_(cashRows, day, 'Closing');
-      const cs = latestStock_(countRows, day, 'Closing');
-      // start of the day: its opening count, else the previous day's closing count
-      const prev = rows[rowIdx - 2] && Number(rows[rowIdx - 2][0]) ? rows[rowIdx - 2] : null;
-      const openRow = rows[rowIdx - 1];
-      const startUsd = openRow[6] !== '' ? Number(openRow[6]) : (prev && prev[9] !== '' ? Number(prev[9]) : null);
-      const startLbp = openRow[7] !== '' ? Number(openRow[7]) : (prev && prev[10] !== '' ? Number(prev[10]) : null);
-      const startStock = openRow[8] !== '' ? Number(openRow[8]) : (prev && prev[11] !== '' ? Number(prev[11]) : null);
-      let sales = 0, online = 0, units = 0;
-      ss.getSheetByName('Sales').getDataRange().getValues().slice(1).forEach(function (r) {
-        if (String(r[20] || '').trim()) return;
-        const st = saleStamp_(r);
-        if (st < state.openedAt || st > stamp) return;
-        sales += Number(r[11]) || 0;
-        units += Number(r[8]) || 0;
-        if (Number(r[1]) === 1) online += Number(r[13]) || 0;
-      });
-      const v = function (a, b) { return a === null || b === null || b === '' ? '' : round2_(Number(b) - a); };
-      const demo = demoTotals_(ss, day);
-      ensureHeaders_(sh, DAYS_HEADERS);
-      sh.getRange(rowIdx, 5, 1, 19).setValues([[stamp, by,
-        openRow[6], openRow[7], openRow[8],
-        cc ? cc[10] : '', cc ? cc[11] : '', cs ? cs.net : '',
-        cc ? v(startUsd, cc[10]) : '', cc ? v(startLbp, cc[11]) : '', cs ? v(startStock, cs.net) : '',
-        cs ? cs.demoMissing : '', round2_(sales), round2_(online), units, 'Closed',
-        String(d.notes || '').slice(0, 1000), demo.plays, demo.customers]]);
-      const skipped = (Array.isArray(d.skipped) ? d.skipped : []).map(function (x) { return String(x).slice(0, 60); }).slice(0, 6).join(', ');
-      sh.getRange(rowIdx, 24).setValue(skipped);
-      try { pnl_(id, true); } catch (e) { console.error(e); } // refresh the P&L and Sales Tracker tabs
+    if (d.action === 'skip') { // everyone clocked out (a break): the day stays open, with the manager's approval
+      if (!state.open || (d.day != null && Number(d.day) !== state.number)) return dayState_(ss);
+      const s0 = readEventSettings_(ev.sheetId);
+      const code = String(d.approval || '');
+      const how = code === managerPin_(s0) ? 'manager PIN' : approvalOk_(id, code, 'Skip closing', 'day ' + state.number + ' ' + stamp) ? 'approved in the portal' : '';
+      if (!how) throw userError_('Skipping the day closing needs the manager\'s approval.', 'approval');
+      const r = sh.getLastRow();
+      const prev = String(sh.getRange(r, 21).getValue() || '');
+      sh.getRange(r, 21).setValue([prev, 'Closing skipped at ' + stamp.slice(11) + ' by ' + (by || '?') + ' (' + how + ')'].filter(Boolean).join(' | '));
       return dayState_(ss);
     }
     throw userError_('Start or close the day?', 'invalid');
   } finally {
     lock.releaseLock();
   }
+}
+
+const AUTO_CLOSE_HOURS = 6;
+
+function parseStamp_(st) {
+  try { return Utilities.parseDate(String(st).slice(0, 16), tz_(), 'yyyy-MM-dd HH:mm'); } catch (e) { return new Date(0); }
+}
+/* the latest clock-out since the day opened ('' if none) */
+function lastClockOut_(shiftRows, since) {
+  let last = '';
+  shiftRows.slice(1).forEach(function (r) {
+    const out = r[3] instanceof Date ? nowStamp_(r[3]) : String(r[3] || '').trim();
+    if (out && out >= String(since || '') && out > last) last = out;
+  });
+  return last;
+}
+function openDay_(ss, state, stamp, by) {
+  const sh = needTab_(ss, 'Days');
+  const cashRows = needTab_(ss, 'Cash').getDataRange().getValues().slice(1);
+  const countRows = needTab_(ss, 'Counts').getDataRange().getValues().slice(1);
+  const oc = latestCash_(cashRows, state.next, 'Opening');
+  const os = latestStock_(countRows, state.next, 'Opening');
+  const r = sh.getLastRow() + 1;
+  sh.getRange(r, 1, 1, 6).setNumberFormat('@');
+  sh.getRange(r, 20).setNumberFormat('@');
+  sh.getRange(r, 1, 1, 20).setValues([[String(state.next), stamp.slice(0, 10), stamp, String(by || '').slice(0, 80), '', '',
+    oc ? oc[10] : '', oc ? oc[11] : '', os ? os.net : '', '', '', '', '', '', '', '', '', '', '', 'Open']]);
+}
+function closeDay_(id, ss, state, stamp, by, notes, skipped) {
+  const sh = needTab_(ss, 'Days');
+  const cashRows = needTab_(ss, 'Cash').getDataRange().getValues().slice(1);
+  const countRows = needTab_(ss, 'Counts').getDataRange().getValues().slice(1);
+  const rows = sh.getDataRange().getValues();
+  const rowIdx = rows.length; // last row is the open day
+  const day = state.number;
+  const cc = latestCash_(cashRows, day, 'Closing');
+  const cs = latestStock_(countRows, day, 'Closing');
+  // start of the day: its opening count, else the previous day's closing count
+  const prev = rows[rowIdx - 2] && Number(rows[rowIdx - 2][0]) ? rows[rowIdx - 2] : null;
+  const openRow = rows[rowIdx - 1];
+  const startUsd = openRow[6] !== '' ? Number(openRow[6]) : (prev && prev[9] !== '' ? Number(prev[9]) : null);
+  const startLbp = openRow[7] !== '' ? Number(openRow[7]) : (prev && prev[10] !== '' ? Number(prev[10]) : null);
+  const startStock = openRow[8] !== '' ? Number(openRow[8]) : (prev && prev[11] !== '' ? Number(prev[11]) : null);
+  let sales = 0, online = 0, units = 0;
+  ss.getSheetByName('Sales').getDataRange().getValues().slice(1).forEach(function (r) {
+    if (String(r[20] || '').trim()) return;
+    const st = saleStamp_(r);
+    if (st < state.openedAt || st > stamp) return;
+    sales += Number(r[11]) || 0;
+    units += Number(r[8]) || 0;
+    if (Number(r[1]) === 1) online += Number(r[13]) || 0;
+  });
+  const v = function (a, b) { return a === null || b === null || b === '' ? '' : round2_(Number(b) - a); };
+  const demo = demoTotals_(ss, day);
+  ensureHeaders_(sh, DAYS_HEADERS);
+  const before = String(openRow[20] || '');
+  sh.getRange(rowIdx, 5, 1, 19).setValues([[stamp, by,
+    openRow[6], openRow[7], openRow[8],
+    cc ? cc[10] : '', cc ? cc[11] : '', cs ? cs.net : '',
+    cc ? v(startUsd, cc[10]) : '', cc ? v(startLbp, cc[11]) : '', cs ? v(startStock, cs.net) : '',
+    cs ? cs.demoMissing : '', round2_(sales), round2_(online), units, 'Closed',
+    [before, notes].filter(Boolean).join(' | '), demo.plays, demo.customers]]);
+  sh.getRange(rowIdx, 24).setValue((skipped || []).join(', '));
+  try { pnl_(id, true); } catch (e) { console.error(e); } // refresh the P&L and Sales Tracker tabs
+}
+
+/* what every phone needs to show the day: the day (opening / closing counts done) and who is clocked in */
+function dayStatus_(id) {
+  const ev = rowToEvent_(findEventRow_(id).values);
+  if (isDraft_(ev)) throw userError_('This event is not launched yet.', 'draft');
+  const ss = SpreadsheetApp.openById(ev.sheetId);
+  return { day: dayState_(ss), openShifts: openShifts_(ss) };
 }
 
 /* ------------------------------------------------------------------ customers, refill requests, demo counter */
@@ -2545,10 +2620,22 @@ function clock_(id, name, direction, clientTime, note) {
       }
     }
     if (direction === 'in') {
+      // v1.25: the server runs the day. The first clock-in with no day open starts one; a day left open while nobody was in
+      // for AUTO_CLOSE_HOURS is closed first (flagged "closed automatically").
+      let day = dayState_(ss);
+      if (day.open && !openShifts_(ss).length) {
+        const lastOut = lastClockOut_(rows, day.openedAt);
+        const gapH = (t - parseStamp_(lastOut || day.openedAt)) / 3600000;
+        if (gapH >= AUTO_CLOSE_HOURS) {
+          closeDay_(id, ss, day, lastOut || day.openedAt, 'Closed automatically', 'Nobody was clocked in for ' + AUTO_CLOSE_HOURS + ' hours: closed automatically.', ['closed automatically']);
+          day = dayState_(ss);
+        }
+      }
       if (openRow < 0) {
         const r = sh.getLastRow() + 1;
         sh.getRange(r, 1, 1, 6).setNumberFormat('@').setValues([[Utilities.formatDate(t, tz_(), 'yyyy-MM-dd'), name, stamp, '', '', note ? 'In: ' + note : '']]);
       }
+      if (!day.open) openDay_(ss, day, stamp, name);
     } else if (direction === 'out') {
       if (openRow >= 0) {
         let start = null;
@@ -2561,7 +2648,7 @@ function clock_(id, name, direction, clientTime, note) {
     } else {
       throw userError_('Clock in or out?', 'invalid');
     }
-    return openShifts_(ss);
+    return { openShifts: openShifts_(ss), day: dayState_(ss) };
   } finally {
     lock.releaseLock();
   }
@@ -2815,7 +2902,17 @@ function findProjectRow_(id) {
   throw userError_('Project not found.', 'not_found');
 }
 
-function createProject_(name, copyFrom) {
+/* v1.25: what a duplicate copies (each ticked in the portal; none by default). Without a list (older pages) everything but promoters. */
+function projectCopyChoice_(copyFrom, copy) {
+  if (!copyFrom) return null;
+  if (!copy || typeof copy !== 'object') return { games: true, stores: true, storeExtras: true, listings: true, promoters: false };
+  const c = { games: !!copy.games, stores: !!copy.stores, storeExtras: !!copy.storeExtras, listings: !!copy.listings, promoters: !!copy.promoters };
+  if (c.listings) c.games = true;       // the listings are lists of the project's games
+  if (!c.stores) c.storeExtras = false; // notes and logos go with the stores
+  return c;
+}
+
+function createProject_(name, copyFrom, copy) {
   name = String(name || '').trim().slice(0, 80);
   if (!name) throw userError_('Give the project a name.', 'invalid');
   const lock = LockService.getScriptLock();
@@ -2833,8 +2930,9 @@ function createProject_(name, copyFrom) {
     let skipped = [];
     try {
       buildProjectSheet_(ss, catalogue);
-      if (copyFrom) skipped = copyProjectSetup_(copyFrom, ss, catalogue);
-      else {
+      const what = projectCopyChoice_(copyFrom, copy);
+      if (what) skipped = copyProjectSetup_(copyFrom, ss, catalogue, what);
+      if (!what || !what.games) {
         let def = { products: [], skipped: [] };
         try { def = defaultProducts_(catalogue); } catch (e) { logError_(e, { where: 'default product list' }); }
         if (def.products.length) ss.getSheetByName('Products').getRange(2, 1, def.products.length, 1).setValues(def.products.map(function (x) { return [x]; }));
@@ -3442,8 +3540,63 @@ function payslip_(id, promoterId, from, to) {
    The app (which runs as the sheet owner) is never blocked. Re-running setup refreshes them. */
 const PROTECT_TAG = 'SHN LEB · ';
 
+/* v1.25: only the header rows of the app's tables are locked (SHEET_EDITORS + the app); the rows under them warn before an edit
+   (anyone can still change them); columns outside the tables are free. */
+const HEAD_TAG = PROTECT_TAG + 'Locked · ';
 function protectWarn_(range, why) {
-  lockProtection_(range.protect().setDescription(PROTECT_TAG + why));
+  range.protect().setDescription(PROTECT_TAG + why).setWarningOnly(true);
+}
+function protectHead_(range, why) {
+  lockProtection_(range.protect().setDescription(HEAD_TAG + (why || 'Column headers used by the app')));
+}
+/* columns of a table: up to its last header in row `row` */
+function tableWidth_(sh, row) {
+  const w = sh.getLastColumn();
+  if (!w) return 0;
+  const h = sh.getRange(row || 1, 1, 1, w).getValues()[0];
+  for (let i = h.length - 1; i >= 0; i--) if (String(h[i]).trim()) return i + 1;
+  return 0;
+}
+/* the header row locked, the rows below warned (optional) */
+function protectTable_(sh, rowsWhy) {
+  const w = tableWidth_(sh, 1);
+  if (!w) return;
+  protectHead_(sh.getRange(1, 1, 1, w));
+  if (rowsWhy) protectWarn_(sh.getRange(2, 1, MAX_ROWS, w), rowsWhy);
+}
+
+/* event sheets (new at build, existing at setup): every app table's header locked, app-written rows warned */
+const OLD_EVENT_PROTECTIONS = ['Filled automatically from the product name', 'Automatic list for the Stock Moves dropdown',
+  'Column headers used by the app', 'Event ID: do not change', 'Written by the app'];
+function protectEvent_(ss) {
+  ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) {
+    const d = String(p.getDescription());
+    if (d.indexOf(PROTECT_TAG) === 0 || OLD_EVENT_PROTECTIONS.indexOf(d) >= 0) p.remove();
+  });
+  const written = ['Sales', 'Shifts', 'Cash', 'Counts', 'Days', 'Customers', 'Refills', 'Demos', 'Approvals', 'Sales Tracker'];
+  ss.getSheets().forEach(function (sh) {
+    const n = sh.getName();
+    if (n === 'Info' || n === 'Break-even' || n === 'P&L') { // whole page written by the portal / the app
+      const w = Math.max(1, sh.getLastColumn());
+      protectWarn_(sh.getRange(1, 1, MAX_ROWS, w), n === 'P&L' ? 'Written by the app: refreshed at each day close' : 'Written by the portal: change it in the portal');
+      return;
+    }
+    const known = EVENT_TABS.some(function (t) { return t[0] === n; }) || !!LATE_TABS[n];
+    if (!known) return;
+    protectTable_(sh, written.indexOf(n) >= 0 ? (n === 'Shifts' ? 'Written by the staff phones (rows you add by hand are fine)' : 'Written by the app') : '');
+  });
+  const set = ss.getSheetByName('Settings');
+  if (set) {
+    protectHead_(set.getRange(2, 1, 1, 3), 'Event ID: do not change');
+    protectWarn_(set.getRange(3, 1, MAX_ROWS - 1, 1), 'Setting names used by the app: change only the Value column');
+    protectWarn_(set.getRange(2, CATALOG_COL, MAX_ROWS, 5), 'Copy of the SHN Catalogue used by the Listing dropdown');
+  }
+  AUTO_COLS.forEach(function (a) {
+    const sh = ss.getSheetByName(a[0]);
+    if (sh) protectWarn_(sh.getRange(2, a[1], MAX_ROWS, a[2] - a[1] + 1), 'Filled automatically from the product name');
+  });
+  const lst = ss.getSheetByName('Listing');
+  if (lst) protectWarn_(lst.getRange(2, ALL_NAMES_COL, MAX_ROWS, 1), 'Automatic list for the Stock Moves dropdown');
 }
 
 /* who may edit locked cells: SHEET_EDITORS plus the account the app runs as (so the app can keep writing) */
@@ -3475,7 +3628,11 @@ function lockProtection_(p) {
 
 /* apply the lock to every protected range already in a sheet */
 function relockSheet_(ss) {
-  ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(lockProtection_);
+  ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) {
+    const d = String(p.getDescription());
+    if (d.indexOf(HEAD_TAG) === 0) lockProtection_(p);
+    else if (d.indexOf(PROTECT_TAG) === 0) p.setWarningOnly(true);
+  });
 }
 
 function clearAppProtections_(ss) {
@@ -3486,16 +3643,22 @@ function clearAppProtections_(ss) {
 
 function protectMaster_(ss) {
   clearAppProtections_(ss);
-  ['Events', 'Projects'].forEach(function (t) {
+  Object.keys(MASTER_TABS).forEach(function (t) {
     const sh = ss.getSheetByName(t);
-    protectWarn_(sh.getRange(1, 1, MAX_ROWS + 1, MASTER_TABS[t].length), 'Written by the portal: change events and projects from the portal');
+    if (!sh) return;
+    const w = MASTER_TABS[t].length;
+    protectHead_(sh.getRange(1, 1, 1, w));
+    if (t === 'Events' || t === 'Projects') protectWarn_(sh.getRange(2, 1, MAX_ROWS, w), 'Written by the portal: change events and projects from the portal');
+    if (t === 'Approvals') protectWarn_(sh.getRange(2, 1, MAX_ROWS, w), 'Written by the app: decide requests from the portal bell');
   });
-  protectWarn_(ss.getSheetByName('Projects').getRange(1, STORE_LIST_COL, 1, 3), 'Column headers used by the app');
-  protectWarn_(ss.getSheetByName('Projects').getRange(1, PRODUCT_LIST_COL + 1, MAX_ROWS + 1, 2), 'Ref Code and Price: filled from the SHN Catalogue by the app');
-  protectWarn_(ss.getSheetByName('Projects').getRange(1, PRODUCT_LIST_COL), 'Column header used by the app');
+  const pj = ss.getSheetByName('Projects');
+  protectHead_(pj.getRange(1, STORE_LIST_COL, 1, 3));
+  protectHead_(pj.getRange(1, PRODUCT_LIST_COL, 1, 3));
+  protectWarn_(pj.getRange(2, PRODUCT_LIST_COL + 1, MAX_ROWS, 2), 'Ref Code and Price: filled from the SHN Catalogue by the app');
   const set = ss.getSheetByName('Settings');
-  protectWarn_(set.getRange(1, 1, 1, 3), 'Column headers used by the app');
   protectWarn_(set.getRange(2, 1, MAX_ROWS, 1), 'Setting names used by the app: change only the Value column');
+  const er = ss.getSheetByName('Errors');
+  if (er) protectTable_(er, 'Written by the app');
 }
 
 function protectProject_(ss) {
@@ -3505,8 +3668,13 @@ function protectProject_(ss) {
   ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) { if (p.getDescription() === 'Written by the app') p.remove(); });
   PROJECT_TABS.forEach(function (t) {
     const sh = ss.getSheetByName(t[0]);
-    if (sh) protectWarn_(sh.getRange(1, 1, 1, t[1].length), 'Column headers used by the app');
+    if (sh) protectHead_(sh.getRange(1, 1, 1, t[1].length));
   });
+  const loc = ss.getSheetByName('Locations');
+  if (loc && String(loc.getRange(1, PICK_COL).getValue()) === 'Store list (auto)') {
+    protectHead_(loc.getRange(1, PICK_COL));
+    protectWarn_(loc.getRange(2, PICK_COL, MAX_ROWS, 1), 'Store list from the master sheet: made by the app');
+  }
   const tab = function (n) { return ss.getSheetByName(n); };
   protectWarn_(tab('Promoters').getRange(2, 1, MAX_ROWS, 1), 'Promoter ID: made by the app');
   protectWarn_(tab('Promoters').getRange(2, 2, MAX_ROWS, 1), 'Code: made by the app, change it from the portal (New code)');
@@ -3516,10 +3684,10 @@ function protectProject_(ss) {
   protectWarn_(tab('Shifts').getRange(2, 1, MAX_ROWS, 1), 'Shift ID: made by the app (leave empty on rows you add)');
   protectWarn_(tab('Shifts').getRange(2, 7, MAX_ROWS, 1), 'Hours: worked out from Clock In and Clock Out');
   protectWarn_(tab('Store Time').getRange(2, 1, MAX_ROWS, 7), 'Written by the app at clock out');
-  protectWarn_(tab('Catalogue').getRange(1, 1, MAX_ROWS + 1, 5), 'Copy of the SHN Catalogue used by the Products dropdown');
+  protectWarn_(tab('Catalogue').getRange(2, 1, MAX_ROWS, 5), 'Copy of the SHN Catalogue used by the Products dropdown');
   const al = tab('Accounts Listings');
   if (al) {
-    protectWarn_(al.getRange(2, 1, 1, LISTING_PAIRS * 2), 'Column headers used by the app');
+    protectHead_(al.getRange(2, 1, 1, Math.max(LISTING_PAIRS * 2, tableWidth_(al, 2))));
     for (let k = 0; k < LISTING_PAIRS; k++) protectWarn_(al.getRange(3, 2 * k + 2, MAX_ROWS, 1), 'Ref Code: filled automatically from the game');
   }
 }
@@ -3621,7 +3789,7 @@ function writeDocTab_(ss, name, index, rows) {
   sh.getRange(1, 1).setFontSize(14).setFontWeight('bold');
   if (fresh) {
     sh.setColumnWidth(1, 230); sh.setColumnWidth(2, 260); sh.setColumnWidth(3, 200); sh.setColumnWidth(4, 160);
-    lockProtection_(sh.getRange(1, 1, MAX_ROWS, w).protect().setDescription(PROTECT_TAG + 'Written by the portal: change it in the portal'));
+    protectWarn_(sh.getRange(1, 1, MAX_ROWS, w), 'Written by the portal: change it in the portal');
   }
 }
 
@@ -3675,7 +3843,8 @@ function breakevenRows_(ev) {
 }
 
 /* new project from an earlier one: same games (Products) and stores (Locations, with logos). No promoters, no results. */
-function copyProjectSetup_(srcId, ss, catalogue) {
+function copyProjectSetup_(srcId, ss, catalogue, what) {
+  what = what || { games: true, stores: true, storeExtras: true, listings: true, promoters: false };
   const src = SpreadsheetApp.openById(rowToProject_(findProjectRow_(srcId).values).sheetId);
   // matched to the SHN Catalogue ignoring capitals and punctuation ("EXIT: ..." = "Exit: ...", "Spy Labs - X" = "Spy Labs: X"),
   // and written with the catalogue's own spelling; a game that matches nothing is listed instead
@@ -3691,12 +3860,25 @@ function copyProjectSetup_(srcId, ss, catalogue) {
     if (!hit) { skipped.push(name); return; }
     if (!seen[hit]) { seen[hit] = 1; prods.push([hit]); }
   });
+  if (!what.games) { skipped.length = 0; prods.length = 0; }
   if (prods.length) ss.getSheetByName('Products').getRange(2, 1, prods.length, 1).setValues(prods);
-  const locs = readLocations_(src).map(function (l) { return [l.id, l.store, l.branch, l.logo, l.notes]; });
-  if (locs.length) ss.getSheetByName('Locations').getRange(2, 1, locs.length, 5).setValues(locs);
+  if (what.stores) {
+    const locs = readLocations_(src).map(function (l) { return [l.id, l.store, l.branch, what.storeExtras ? l.logo : '', what.storeExtras ? l.notes : '']; });
+    if (locs.length) ss.getSheetByName('Locations').getRange(2, 1, locs.length, 5).setValues(locs);
+  }
+  if (what.promoters) { // active promoters, same IDs and codes (they log in with the code they know)
+    const pr = readPromoters_(src).filter(function (x) { return x.active; }).map(function (x) {
+      return [x.id, x.code, x.name, x.hourlyRate, x.commissionUnder, x.threshold == null ? '' : x.threshold, x.commissionOver, 'Y'];
+    });
+    if (pr.length) {
+      const sh = ss.getSheetByName('Promoters');
+      sh.getRange(2, 1, pr.length, 2).setNumberFormat('@');
+      sh.getRange(2, 1, pr.length, 8).setValues(pr);
+    }
+  }
   // the accounts' game lists (names only: the Ref codes fill in by themselves)
   const sl = src.getSheetByName('Accounts Listings'), dl = ss.getSheetByName('Accounts Listings');
-  if (sl && dl) {
+  if (what.listings && sl && dl) {
     const v = sl.getDataRange().getValues();
     for (let k = 0; k < LISTING_PAIRS; k++) {
       const c = 2 * k;
@@ -3793,7 +3975,7 @@ function approvalsSheet_() { const ss = master_(); return ss.getSheetByName('App
 
 function requestApproval_(eventId, a) {
   const rid = idCheck_(a.id, 'approval request');
-  const kind = a.kind === 'Return' ? 'Return' : 'Discount';
+  const kind = a.kind === 'Return' ? 'Return' : a.kind === 'Skip closing' ? 'Skip closing' : 'Discount';
   const ev = rowToEvent_(findEventRow_(eventId).values);
   const day = dayState_(SpreadsheetApp.openById(ev.sheetId));
   const sh = approvalsSheet_();

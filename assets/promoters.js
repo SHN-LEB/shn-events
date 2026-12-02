@@ -87,13 +87,20 @@
     var open = function () {
       dialog('New project', '<div class="field"><label for="pjName">Project name</label><input class="input" id="pjName" maxlength="80" required placeholder="e.g. Spinneys Christmas 2026"></div>' +
         (list.length ? '<div class="field"><label for="pjFrom">Start from</label><select class="input" id="pjFrom"><option value="">New: games from the master product list</option>' +
-          list.map(function (x) { return '<option value="' + S.esc(x.id) + '">Copy games and stores from ' + S.esc(x.name) + '</option>'; }).join('') + '</select>' +
-          '<div class="small muted">Promoters are not copied: add the new team.</div></div>' : '') +
+          list.map(function (x) { return '<option value="' + S.esc(x.id) + '">Copy from ' + S.esc(x.name) + '</option>'; }).join('') + '</select></div>' +
+          '<fieldset class="copy-pick" id="pjCopy" hidden><legend>What to copy</legend>' +
+          [['games', 'Games', 'The Products tab'], ['stores', 'Stores', 'Store names and branches'], ['storeExtras', 'Store notes & logos', 'Only with Stores'],
+            ['listings', 'Account listings', 'The games each account lists (copies the games too)'], ['promoters', 'Promoters', 'Active ones: name, rates, commissions, same 4-digit codes']]
+            .map(function (o) { return '<label class="copy-opt"><input type="checkbox" data-copy="' + o[0] + '"> <span><b>' + o[1] + '</b><small class="muted">' + o[2] + '</small></span></label>'; }).join('') +
+          '<div class="small muted">Nothing ticked: games from the master product list, no stores, no promoters. Shifts, results and payslips are never copied.</div></fieldset>' : '') +
         '<p class="muted small">Creates the project\'s Google Sheet in the promoters folder.</p>', 'Create project',
       function (box, done, fail) {
         var from = box.querySelector('#pjFrom'), copy = !!(from && from.value);
+        var pick = {};
+        Array.prototype.forEach.call(box.querySelectorAll('[data-copy]'), function (c) { pick[c.getAttribute('data-copy')] = c.checked; });
+        copy = copy && pick.games;
         box.querySelector('[data-ok]').textContent = 'Creating the Google Sheet… (about 20–30 s)';
-        S.api('createProject', { name: box.querySelector('#pjName').value.trim(), copyFrom: from ? from.value : '' }).then(function (res) {
+        S.api('createProject', { name: box.querySelector('#pjName').value.trim(), copyFrom: from ? from.value : '', copy: pick }).then(function (res) {
           done();
           st.projects.push(res.project);
           st.project = res.project;
@@ -105,6 +112,21 @@
         }).catch(function (e) { box.querySelector('[data-ok]').textContent = 'Create project'; fail(e); });
       });
     };
+    // the "what to copy" list shows once a project to copy from is picked
+    if (!window.__shnCopyPick) window.__shnCopyPick = 1, document.addEventListener('change', function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      var box = t.closest('.dialog');
+      if (!box) return;
+      if (t.id === 'pjFrom') { var f = box.querySelector('#pjCopy'); if (f) f.hidden = !t.value; }
+      if (t.getAttribute('data-copy')) {
+        var c = function (k) { return box.querySelector('[data-copy="' + k + '"]'); };
+        if (t.getAttribute('data-copy') === 'listings' && t.checked) c('games').checked = true;
+        if (t.getAttribute('data-copy') === 'games' && !t.checked) c('listings').checked = false;
+        if (t.getAttribute('data-copy') === 'storeExtras' && t.checked) c('stores').checked = true;
+        if (t.getAttribute('data-copy') === 'stores' && !t.checked) c('storeExtras').checked = false;
+      }
+    });
     document.getElementById('newProj').onclick = open;
     var b2 = document.getElementById('newProj2');
     if (b2) b2.onclick = open;

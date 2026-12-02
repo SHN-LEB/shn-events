@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.24.0';
+  var APP_VERSION = '1.25.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -162,7 +162,7 @@
   function approvalsHtml() {
     var p = approvals.pending, r = approvals.recent;
     var row = function (x, live) {
-      return '<div class="ap-row' + (live ? ' live' : '') + '"><div class="ap-main"><b>' + esc(x.kind === 'Return' ? 'Return' : 'Discount') + ' · ' + money(x.amount) + '</b> <span class="small muted">' + esc(x.event) + '</span>' +
+      return '<div class="ap-row' + (live ? ' live' : '') + '"><div class="ap-main"><b>' + (x.kind === 'Skip closing' ? 'Skip day closing (break)' : esc(x.kind === 'Return' ? 'Return' : 'Discount') + ' · ' + money(x.amount)) + '</b> <span class="small muted">' + esc(x.event) + '</span>' +
         '<div>' + esc(x.reason) + '</div><div class="small muted">Asked by ' + esc(x.by || '–') + ' at ' + esc(String(x.at).slice(11, 16)) + (live ? '' : ' · ' + esc(x.status) + (x.decidedAt ? ' at ' + esc(String(x.decidedAt).slice(11, 16)) : '')) + '</div></div>' +
         (live ? '<div class="ap-btns"><button class="btn btn-ghost btn-sm" data-ap-no="' + esc(x.id) + '">Decline</button><button class="btn btn-accent btn-sm" data-ap-yes="' + esc(x.id) + '">Approve</button></div>' : '') + '</div>';
     };
@@ -547,13 +547,25 @@
     return window.confirm('Close this event? Staff will no longer be able to use its PIN. You can reopen it later.');
   }
 
+  var DUP_PARTS = [
+    ['info', 'Info details', 'Description, stand, organizer, setup and teardown, notes'],
+    ['targets', 'Targets & focus games', 'The objectives with their targets, and the focus games'],
+    ['breakeven', 'Break-even', 'The break-even simulation'],
+    ['products', 'Products', 'The event\'s product list'],
+    ['qty', 'Opening quantities', 'Only with Products; otherwise quantities start empty'],
+    ['demo', 'Demo units', 'Demo quantities (their products come along)'],
+    ['materials', 'Tools & materials', 'The packing list of tools and materials'],
+    ['consignment', 'Consignment products', 'The external products'],
+    ['staff', 'Staff', 'Active staff: names, hourly rates, commissions'],
+    ['settings', 'Event settings', 'Exchange rate, opening cash, max discount, threshold, daily targets, manager PIN']
+  ];
   function openDuplicate(ev) {
     var wrap = document.createElement('div');
     wrap.className = 'dialog-backdrop';
     wrap.innerHTML =
       '<form class="card dialog" id="dupForm" role="dialog" aria-modal="true">' +
       '<h2>Duplicate event</h2>' +
-      '<p class="muted small" style="margin-top:0">Creates a new draft with the same info and break-even. When you launch it, products with their quantities and demo units, external products and staff are copied from <b>' + esc(ev.name) + '</b>.</p>' +
+      '<p class="muted small" style="margin-top:0">Creates a new draft from <b>' + esc(ev.name) + '</b>. Tick what to bring over: the Info and Break-even parts are copied now, the rest when you launch the draft.</p>' +
       '<div id="dupError"></div>' +
       '<div class="field"><label for="dName">Event name</label><input class="input" id="dName" required maxlength="80" value="' + esc(ev.name) + '"></div>' +
       '<div class="field"><label for="dVenue">Venue</label><input class="input" id="dVenue" maxlength="80" value="' + esc(ev.venue) + '"></div>' +
@@ -561,6 +573,9 @@
       '<div class="field"><label for="dStart">Start date</label><input class="input" id="dStart" type="date" required></div>' +
       '<div class="field"><label for="dEnd">End date</label><input class="input" id="dEnd" type="date" required></div>' +
       '</div>' +
+      '<fieldset class="copy-pick"><legend>What to copy</legend>' + DUP_PARTS.map(function (o) {
+        return '<label class="copy-opt"><input type="checkbox" data-copy="' + o[0] + '"> <span><b>' + o[1] + '</b><small class="muted">' + o[2] + '</small></span></label>';
+      }).join('') + '<div class="small muted">Nothing ticked: a clean draft with the name, type and venue. Dates, day-by-day hours and the staff PIN are always new.</div></fieldset>' +
       '<div class="dialog-actions"><button type="button" class="btn btn-ghost" id="dupCancel">Cancel</button>' +
       '<button type="submit" class="btn btn-primary" id="dupGo">Create draft</button></div></form>';
     document.body.appendChild(wrap);
@@ -568,11 +583,15 @@
     document.getElementById('dupCancel').onclick = close;
     wrap.addEventListener('click', function (e) { if (e.target === wrap) close(); });
     document.getElementById('dStart').onchange = function () { var e2 = document.getElementById('dEnd'); if (!e2.value || e2.value < this.value) e2.value = this.value; };
+    var cb = function (k) { return wrap.querySelector('[data-copy="' + k + '"]'); };
+    cb('qty').onchange = function () { if (this.checked) cb('products').checked = true; };
+    cb('products').onchange = function () { if (!this.checked) cb('qty').checked = false; };
     document.getElementById('dupForm').onsubmit = function (e) {
       e.preventDefault();
       var btn = document.getElementById('dupGo'); btn.disabled = true;
       api('duplicateEvent', { id: ev.id, name: document.getElementById('dName').value.trim(), venue: document.getElementById('dVenue').value.trim(),
-        startDate: document.getElementById('dStart').value, endDate: document.getElementById('dEnd').value }).then(function (res) {
+        startDate: document.getElementById('dStart').value, endDate: document.getElementById('dEnd').value,
+        copy: DUP_PARTS.reduce(function (o, p) { o[p[0]] = cb(p[0]).checked; return o; }, {}) }).then(function (res) {
         close(); state.events = null; state.event = null;
         toast('Draft created from ' + ev.name + '.');
         go('#/event/' + encodeURIComponent(res.event.id) + '/info');
