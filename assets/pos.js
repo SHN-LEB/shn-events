@@ -84,6 +84,7 @@
     var cached = load(dataKey(eventId), {}).event;
     if (S.setTitle) S.setTitle((cached && cached.name ? cached.name + ' · ' : '') + 'Staff');
     var pin = '';
+    document.body.classList.add('pin-lock'); // the PIN page fits one screen: no up/down scrolling
     S.app.innerHTML =
       '<div class="login-wrap"><div class="card login-card pin-card">' +
       '<img class="login-logo" src="assets/logo-dark.png" alt="Superheated Neurons">' +
@@ -161,6 +162,7 @@
   /* ================================================================ POS */
   function mount(container, opts) {
     S = window.SHN;
+    document.body.classList.remove('pin-lock');
     unmount();
     var pos = {
       eventId: opts.eventId,

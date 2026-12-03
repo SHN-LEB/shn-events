@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.25.0';
+const APP_VERSION = '1.26.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -60,7 +60,8 @@ const CATALOG_COLS = {
   name: 'Product Description',
   line: 'Product Line',
   family: 'Game Family',
-  price: 'SHN Price (Leb) TTC USD'
+  price: 'SHN Price (Leb) TTC USD',
+  units: 'Unit / Case'
 };
 const MAX_ROWS = 1000; // rows prepared with dropdowns and formulas in event tabs
 
@@ -73,22 +74,25 @@ const EVENT_TYPES = ['Sales', 'Awareness'];
              X all product names (hidden helper). */
 const STAFF_COL = 5;      // Settings!E
 const CATALOG_COL = 11;   // Settings!K
-const MAT_COL = 9;        // Listing!I
-const CONS_COL = 13;      // Listing!M
-const ALL_NAMES_COL = 24; // Listing!X
+// v1.26: Units/Box (E) before Product (F); everything after moved one column right. Events made before are moved at setup.
+const LIST_UNITS_COL = 5; // Listing!E (automatic, from the catalogue)
+const LIST_NAME_COL = 6;  // Listing!F Product (then G Opening Qty, H Demo Qty)
+const MAT_COL = 10;       // Listing!J
+const CONS_COL = 14;      // Listing!N
+const ALL_NAMES_COL = 25; // Listing!Y
 /* Colour per column group: [tab, first col, last col, header colour, body colour] */
 const BLOCK_COLORS = [
   ['Settings', 1, 3, '#d9d9d9', '#f3f3f3'],                                   // event settings: grey
   ['Settings', STAFF_COL, STAFF_COL + 4, '#c9daf8', '#eef4fd'],               // staff: blue
-  ['Settings', CATALOG_COL, CATALOG_COL + 4, '#d9ead3', '#f1f8ee'],           // catalogue: green
-  ['Listing', 1, 4, '#a4c2f4', '#c9daf8'],                                    // products, automatic part: darker blue
-  ['Listing', 5, 7, '#c9daf8', '#eef4fd'],                                    // products: blue
+  ['Settings', CATALOG_COL, CATALOG_COL + 5, '#d9ead3', '#f1f8ee'],           // catalogue: green
+  ['Listing', 1, LIST_UNITS_COL, '#a4c2f4', '#c9daf8'],                       // products, automatic part: darker blue
+  ['Listing', LIST_NAME_COL, LIST_NAME_COL + 2, '#c9daf8', '#eef4fd'],        // products: blue
   ['Listing', MAT_COL, MAT_COL + 2, '#d9d2e9', '#f4f1fa'],                    // tools & materials: purple
   ['Listing', CONS_COL, CONS_COL + 9, '#fce5cd', '#fef5ec'],                  // external products: orange
   ['Stock Moves', 1, 5, '#d9ead3', '#f1f8ee']                                 // stock moves: green
 ];
 /* Columns filled by formulas: shown in grey italic so nobody types in them */
-const AUTO_COLS = [['Listing', 1, 4], ['Stock Moves', 2, 2]];
+const AUTO_COLS = [['Listing', 1, LIST_UNITS_COL], ['Stock Moves', 2, 2]];
 
 const DAYS_HEADERS = ['Day', 'Date', 'Opened At', 'Opened By', 'Closed At', 'Closed By', 'Opening Cash Diff USD', 'Opening Cash Diff LBP', 'Opening Stock Diff (units)', 'Closing Cash Diff USD', 'Closing Cash Diff LBP', 'Closing Stock Diff (units)', 'Cash Variance During Day USD', 'Cash Variance During Day LBP', 'Stock Variance During Day (units)', 'Demo Units Missing (closing)', 'Sales (USD)', 'Online (USD)', 'Units Sold', 'Status', 'Day Notes', 'Demo Plays', 'Customers Activated', 'Skipped Steps'];
 const CUSTOMERS_HEADERS = ['Customer ID', 'Added At', 'Name', 'Phone', 'Email', 'Note', 'Sale ID', 'Added By', 'Day'];
@@ -101,8 +105,8 @@ const LATE_TABS = { Customers: CUSTOMERS_HEADERS, Refills: REFILLS_HEADERS, Demo
 const EVENT_TABS = [
   ['Settings', ['Setting', 'Value', 'Notes', '',
     'Staff Name', 'Hourly Rate (USD)', 'Commission Under Threshold (USD/item)', 'Commission At/Over Threshold (USD/item)', 'Active (Y/N)', '',
-    'Catalogue: Product', 'Ref Code', 'Price (USD)', 'Category', 'Game Family']],
-  ['Listing', ['Ref Code', 'Category', 'Game Family', 'Price (USD)', 'Product', 'Opening Qty', 'Demo Qty', '',
+    'Catalogue: Product', 'Ref Code', 'Price (USD)', 'Category', 'Game Family', 'Units/Box']],
+  ['Listing', ['Ref Code', 'Category', 'Game Family', 'Price (USD)', 'Units/Box', 'Product', 'Opening Qty', 'Demo Qty', '',
     'Tools & Materials', 'Qty', 'Notes', '',
     'External Product', 'Ref Code', 'Category', 'Price (USD)', 'Opening Qty', 'Demo Qty', 'Partner', 'Pay Type (Fixed/%)', 'Pay Value', 'Picture URL', '',
     'All Products (auto)']],
@@ -164,7 +168,7 @@ function setup() {
   // lock the protected ranges of every event sheet already made, and add its Info and Break-even tabs
   listEvents_().forEach(function (ev) {
     if (!ev.sheetId) return;
-    try { const ess = SpreadsheetApp.openById(ev.sheetId); protectEvent_(ess); formatEventSheet_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
+    try { const ess = SpreadsheetApp.openById(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
   });
 
@@ -810,11 +814,13 @@ function copyFromEvent_(srcId, ss, parts) {
   if (!src.sheetId) return;
   const has = function (k) { return parts ? parts.indexOf(k) >= 0 : k !== 'settings'; };
   const from = SpreadsheetApp.openById(src.sheetId);
-  const lst = from.getSheetByName('Listing').getDataRange().getValues().slice(1);
+  const all = from.getSheetByName('Listing').getDataRange().getValues();
+  const sh1 = String(all[0][LIST_UNITS_COL - 1]) === 'Product' ? -1 : 0; // source not moved yet (older layout)
+  const lst = all.slice(1), P = LIST_NAME_COL - 1 + sh1;
   // products: the list, its opening quantities (only with the list), its demo units (a product with demo units comes along for them)
-  const prods = lst.filter(function (r) { return String(r[4] || '').trim() && (has('products') || (has('demo') && Number(r[6]) > 0)); })
-    .map(function (r) { return [r[4], has('products') && has('qty') ? r[5] : '', has('demo') ? r[6] : '']; });
-  const K = CONS_COL - 1;
+  const prods = lst.filter(function (r) { return String(r[P] || '').trim() && (has('products') || (has('demo') && Number(r[P + 2]) > 0)); })
+    .map(function (r) { return [r[P], has('products') && has('qty') ? r[P + 1] : '', has('demo') ? r[P + 2] : '']; });
+  const K = CONS_COL - 1 + sh1;
   const ext = has('consignment') ? lst.filter(function (r) { return String(r[K] || '').trim(); }).map(function (r) {
     const x = r.slice(K, K + 10);
     if (!has('qty')) x[4] = '';
@@ -822,8 +828,8 @@ function copyFromEvent_(srcId, ss, parts) {
     return x;
   }) : [];
   const to = ss.getSheetByName('Listing');
-  if (prods.length) to.getRange(2, 5, prods.length, 3).setValues(prods);
-  const M = MAT_COL - 1;
+  if (prods.length) to.getRange(2, LIST_NAME_COL, prods.length, 3).setValues(prods);
+  const M = MAT_COL - 1 + sh1;
   const mats = has('materials') ? lst.filter(function (r) { return String(r[M] || '').trim(); }).map(function (r) { return r.slice(M, M + 3); }) : [];
   if (mats.length) to.getRange(2, MAT_COL, mats.length, 3).setValues(mats);
   if (ext.length) {
@@ -946,11 +952,73 @@ function loadCatalogue_() {
       String(r[ix.ref] || '').trim(),
       parseMoney_(r[ix.price]),
       canon[lineKey] || '',
-      ix.family >= 0 ? String(r[ix.family] || '').trim() : ''
+      ix.family >= 0 ? String(r[ix.family] || '').trim() : '',
+      ix.units >= 0 && Number(r[ix.units]) > 0 ? Number(r[ix.units]) : ''
     ]);
   });
   out.sort(function (a, b) { return a[0].toLowerCase() < b[0].toLowerCase() ? -1 : 1; });
   return out;
+}
+
+let SETUP_CAT_ = null;
+function setupCatalogue_() { return SETUP_CAT_ || (SETUP_CAT_ = loadCatalogue_()); }
+
+/* v1.26: a filter on the long tables (Settings catalogue, Sales, Counts, Cash, Shifts, Listing products). One per tab;
+   one already there is left as it is. Others should use Data > Filter views (theirs only). */
+const FILTER_TABS = [['Settings', CATALOG_COL, 6], ['Sales', 1, 0], ['Counts', 1, 0], ['Cash', 1, 0], ['Shifts', 1, 0], ['Listing', 1, LIST_NAME_COL + 2]];
+function addFilters_(ss) {
+  FILTER_TABS.forEach(function (f) {
+    const sh = ss.getSheetByName(f[0]);
+    if (!sh || sh.getFilter()) return;
+    const w = f[2] || tableWidth_(sh, 1);
+    if (!w) return;
+    try { sh.getRange(1, f[1], Math.max(sh.getMaxRows(), 2), w).createFilter(); } catch (e) { Logger.log('Filter ' + f[0] + ': ' + e); }
+  });
+}
+
+/* the automatic columns A-E of the Listing tab (row 1 formulas) */
+function listingFormulas_(lst, catRange) {
+  const NM = colLetter_(LIST_NAME_COL);
+  const look = function (header, col) {
+    return '={"' + header + '";ARRAYFORMULA(IF(' + NM + '2:' + NM + '="","",IFERROR(VLOOKUP(' + NM + '2:' + NM + ',' + catRange + ',' + col + ',FALSE),"")))}';
+  };
+  lst.getRange(1, 1).setFormula(look('Ref Code', 2));
+  lst.getRange(1, 2).setFormula(look('Category', 4));
+  lst.getRange(1, 3).setFormula(look('Game Family', 5));
+  lst.getRange(1, 4).setFormula(look('Price (USD)', 3));
+  lst.getRange(1, LIST_UNITS_COL).setFormula(look('Units/Box', 6));
+  lst.getRange(2, 4, MAX_ROWS, 1).setNumberFormat('$#,##0.00');
+  lst.getRange(2, LIST_UNITS_COL, MAX_ROWS, 1).setNumberFormat('#,##0');
+}
+
+/* v1.26, at setup: an event made before gets the Units/Box column in Listing (E, before Product) and in its catalogue (Settings P).
+   Inserting the column moves everything after it; Google Sheets moves the formulas, dropdowns and protections with it. */
+function addUnitsColumn_(ss, catalogue) {
+  const lst = ss.getSheetByName('Listing'), set = ss.getSheetByName('Settings');
+  if (!lst || !set) return false;
+  if (String(set.getRange(1, CATALOG_COL).getValue()).indexOf('Catalogue') !== 0) return false; // pre-v1.8 layout: left alone
+  const head5 = String(lst.getRange(1, LIST_UNITS_COL).getValue());
+  if (head5 !== 'Product') { // already moved (E is Units/Box): just refresh the units in the catalogue copy
+    fillCatalogueUnits_(set, catalogue);
+    return false;
+  }
+  fillCatalogueUnits_(set, catalogue);
+  lst.insertColumnBefore(LIST_UNITS_COL);
+  const C = colLetter_(CATALOG_COL), C2 = colLetter_(CATALOG_COL + 5);
+  listingFormulas_(lst, 'Settings!' + C + '2:' + C2);
+  lst.getRange(1, LIST_UNITS_COL).setBackground('#a4c2f4');
+  lst.getRange(2, LIST_UNITS_COL, MAX_ROWS, 1).setBackground('#c9daf8').setFontColor('#6b6b6b').setFontStyle('italic');
+  lst.setColumnWidth(LIST_UNITS_COL, 90);
+  return true;
+}
+function fillCatalogueUnits_(set, catalogue) {
+  set.getRange(1, CATALOG_COL + 5).setValue('Units/Box').setFontWeight('bold').setBackground('#d9ead3');
+  const last = set.getLastRow();
+  if (last < 2) return;
+  const byRef = {};
+  (catalogue || []).forEach(function (r) { byRef[String(r[1])] = r[5]; });
+  const refs = set.getRange(2, CATALOG_COL + 1, last - 1, 1).getValues();
+  set.getRange(2, CATALOG_COL + 5, refs.length, 1).setValues(refs.map(function (r) { const u = byRef[String(r[0]).trim()]; return [u == null ? '' : u]; }));
 }
 
 function colLetter_(n) {
@@ -967,14 +1035,14 @@ function buildInventoryTabs_(ss, catalogue) {
   const list = function (values) {
     return SpreadsheetApp.newDataValidation().requireValueInList(values, true).setAllowInvalid(false).build();
   };
-  const C = colLetter_(CATALOG_COL), C2 = colLetter_(CATALOG_COL + 4); // K..O
+  const C = colLetter_(CATALOG_COL), C2 = colLetter_(CATALOG_COL + 5); // K..P
   const catRange = 'Settings!' + C + '2:' + C2;
 
   // Settings: staff block + this event's catalogue (prices locked for the event)
   const set = ss.getSheetByName('Settings');
   if (catalogue.length) {
     set.getRange(2, CATALOG_COL + 1, catalogue.length, 1).setNumberFormat('@');
-    set.getRange(2, CATALOG_COL, catalogue.length, 5).setValues(catalogue);
+    set.getRange(2, CATALOG_COL, catalogue.length, 6).setValues(catalogue.map(function (r) { return r.slice(0, 6).concat(['', '', '', '', '', '']).slice(0, 6); }));
     set.getRange(2, CATALOG_COL + 2, catalogue.length, 1).setNumberFormat('$#,##0.00');
   }
   set.setColumnWidth(CATALOG_COL, 320);
@@ -982,18 +1050,11 @@ function buildInventoryTabs_(ss, catalogue) {
   set.getRange(2, STAFF_COL + 4, MAX_ROWS, 1).setDataValidation(list(['Y', 'N']));
   set.getRange(2, STAFF_COL + 1, MAX_ROWS, 1).setNumberFormat('$#,##0.00');
 
-  // Listing: Ref Code, Category, Game Family, Price looked up from the product name
+  // Listing: Ref Code, Category, Game Family, Price, Units/Box looked up from the product name
   const lst = ss.getSheetByName('Listing');
-  const look = function (header, col) {
-    return '={"' + header + '";ARRAYFORMULA(IF(E2:E="","",IFERROR(VLOOKUP(E2:E,' + catRange + ',' + col + ',FALSE),"")))}';
-  };
-  lst.getRange(1, 1).setFormula(look('Ref Code', 2));
-  lst.getRange(1, 2).setFormula(look('Category', 4));
-  lst.getRange(1, 3).setFormula(look('Game Family', 5));
-  lst.getRange(1, 4).setFormula(look('Price (USD)', 3));
-  lst.getRange(2, 4, MAX_ROWS, 1).setNumberFormat('$#,##0.00');
-  lst.getRange(2, 5, MAX_ROWS, 1).setDataValidation(strict(set.getRange(C + '2:' + C)));
-  lst.setColumnWidth(5, 320);
+  listingFormulas_(lst, catRange);
+  lst.getRange(2, LIST_NAME_COL, MAX_ROWS, 1).setDataValidation(strict(set.getRange(C + '2:' + C)));
+  lst.setColumnWidth(LIST_NAME_COL, 320);
   // consignment block (I-R): typed by hand
   lst.getRange(2, CONS_COL + 3, MAX_ROWS, 1).setNumberFormat('$#,##0.00');
   lst.getRange(2, CONS_COL + 7, MAX_ROWS, 1).setDataValidation(list(['Fixed', '%']));
@@ -1001,12 +1062,13 @@ function buildInventoryTabs_(ss, catalogue) {
   // hidden helper: every product name of this event, for the Stock Moves dropdown
   lst.setColumnWidth(MAT_COL, 240); lst.setColumnWidth(MAT_COL + 2, 200);
   const CL = colLetter_(CONS_COL), CL2 = colLetter_(CONS_COL + 1);
-  lst.getRange(1, ALL_NAMES_COL).setFormula('={"All Products (auto)";IFERROR(FILTER({E2:E;' + CL + '2:' + CL + '},{E2:E;' + CL + '2:' + CL + '}<>""),"")}');
+  const NM = colLetter_(LIST_NAME_COL);
+  lst.getRange(1, ALL_NAMES_COL).setFormula('={"All Products (auto)";IFERROR(FILTER({' + NM + '2:' + NM + ';' + CL + '2:' + CL + '},{' + NM + '2:' + NM + ';' + CL + '2:' + CL + '}<>""),"")}');
   lst.hideColumns(ALL_NAMES_COL);
 
   // Stock Moves: dropdown of this event's products (listing + consignment)
   const moves = ss.getSheetByName('Stock Moves');
-  moves.getRange(1, 2).setFormula('={"Ref Code";ARRAYFORMULA(IF(C2:C="","",IFERROR(VLOOKUP(C2:C,{Listing!E2:E,Listing!A2:A},2,FALSE),IFERROR(VLOOKUP(C2:C,{Listing!' + CL + '2:' + CL + ',Listing!' + CL2 + '2:' + CL2 + '},2,FALSE),""))))}');
+  moves.getRange(1, 2).setFormula('={"Ref Code";ARRAYFORMULA(IF(C2:C="","",IFERROR(VLOOKUP(C2:C,{Listing!' + NM + '2:' + NM + ',Listing!A2:A},2,FALSE),IFERROR(VLOOKUP(C2:C,{Listing!' + CL + '2:' + CL + ',Listing!' + CL2 + '2:' + CL2 + '},2,FALSE),""))))}');
   moves.getRange(2, 1, MAX_ROWS, 1).setNumberFormat('yyyy-mm-dd');
   const NL = colLetter_(ALL_NAMES_COL);
   moves.getRange(2, 3, MAX_ROWS, 1).setDataValidation(strict(lst.getRange(NL + '2:' + NL)));
@@ -1027,9 +1089,10 @@ function buildInventoryTabs_(ss, catalogue) {
 
   // safety net: a name that no longer matches (catalogue edited) turns red
   lst.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule()
-    .whenFormulaSatisfied('=AND($E2<>"",$A2="")').setBackground(red).setRanges([lst.getRange(2, 5, MAX_ROWS, 1)]).build()]);
+    .whenFormulaSatisfied('=AND($' + NM + '2<>"",$A2="")').setBackground(red).setRanges([lst.getRange(2, LIST_NAME_COL, MAX_ROWS, 1)]).build()]);
   moves.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule()
     .whenFormulaSatisfied('=AND($C2<>"",$B2="")').setBackground(red).setRanges([moves.getRange(2, 3, MAX_ROWS, 1)]).build()]);
+  addFilters_(ss);
 }
 
 /* Live stock for the Inventory tab (and the POS later). */
@@ -1059,25 +1122,27 @@ function getInventory_(id, asOf) {
 
   const lstSheet = ss.getSheetByName('Listing');
   const prod = lstSheet.getDataRange().getValues();
+  const sh1 = String(prod[0][LIST_UNITS_COL - 1]) === 'Product' ? -1 : 0; // an event not moved yet (before setup): one column left
+  const P = LIST_NAME_COL - 1 + sh1, MC = MAT_COL + sh1, KC = CONS_COL + sh1;
   for (let i = 1; i < prod.length; i++) {
     const r = prod[i];
-    const name = String(r[4] || '').trim();
+    const name = String(r[P] || '').trim();
     if (!name) continue;
     const ref = String(r[0] || '').trim();
     if (!ref) { warnings.push('Listing row ' + (i + 1) + ': "' + name + '" is not in the event catalogue, so it is ignored.'); continue; }
     add({ ref: ref, name: name, category: String(r[1] || ''), family: String(r[2] || ''), price: parseMoney_(r[3]),
-      opening: qty(r[5]), demo: qty(r[6]), moves: 0, sold: 0, consignment: false }, 'Listing');
+      opening: qty(r[P + 1]), demo: qty(r[P + 2]), units: sh1 ? '' : (Number(r[LIST_UNITS_COL - 1]) || ''), moves: 0, sold: 0, consignment: false }, 'Listing');
   }
 
   // tools & materials (not sold, not on the staff link)
   const materials = [];
   for (let i = 1; i < prod.length; i++) {
-    const d = String(prod[i][MAT_COL - 1] || '').trim();
-    if (d) materials.push({ description: d, qty: qty(prod[i][MAT_COL]), notes: String(prod[i][MAT_COL + 1] || '') });
+    const d = String(prod[i][MC - 1] || '').trim();
+    if (d) materials.push({ description: d, qty: qty(prod[i][MC]), notes: String(prod[i][MC + 1] || '') });
   }
 
-  // consignment block: Listing M-V
-  const K = CONS_COL - 1;
+  // consignment block: Listing N-W
+  const K = KC - 1;
   const usedC = {};
   prod.slice(1).forEach(function (r) { const m = String(r[K + 1] || '').match(/^C(\d+)$/); if (m) usedC[Number(m[1])] = true; });
   let nextC = 1;
@@ -1090,7 +1155,7 @@ function getInventory_(id, asOf) {
       while (usedC[nextC]) nextC++;
       usedC[nextC] = true;
       ref = 'C' + ('00' + nextC).slice(-3);
-      lstSheet.getRange(i + 1, CONS_COL + 1).setValue(ref);
+      lstSheet.getRange(i + 1, KC + 1).setValue(ref);
     }
     const price = parseMoney_(r[K + 3]);
     if (!price) warnings.push('External products row ' + (i + 1) + ': "' + name + '" has no price.');
@@ -2968,7 +3033,7 @@ function buildProjectSheet_(ss, catalogue) {
   const cat = ss.getSheetByName('Catalogue');
   if (catalogue.length) {
     cat.getRange(2, 2, catalogue.length, 1).setNumberFormat('@');
-    cat.getRange(2, 1, catalogue.length, 5).setValues(catalogue);
+    cat.getRange(2, 1, catalogue.length, 5).setValues(catalogue.map(function (r) { return r.slice(0, 5); }));
   }
   cat.hideSheet();
   const strict = function (range) { return SpreadsheetApp.newDataValidation().requireValueInRange(range, true).setAllowInvalid(false).build(); };
@@ -3589,7 +3654,7 @@ function protectEvent_(ss) {
   if (set) {
     protectHead_(set.getRange(2, 1, 1, 3), 'Event ID: do not change');
     protectWarn_(set.getRange(3, 1, MAX_ROWS - 1, 1), 'Setting names used by the app: change only the Value column');
-    protectWarn_(set.getRange(2, CATALOG_COL, MAX_ROWS, 5), 'Copy of the SHN Catalogue used by the Listing dropdown');
+    protectWarn_(set.getRange(2, CATALOG_COL, MAX_ROWS, 6), 'Copy of the SHN Catalogue used by the Listing dropdown');
   }
   AUTO_COLS.forEach(function (a) {
     const sh = ss.getSheetByName(a[0]);
@@ -3670,6 +3735,8 @@ function protectProject_(ss) {
     const sh = ss.getSheetByName(t[0]);
     if (sh) protectHead_(sh.getRange(1, 1, 1, t[1].length));
   });
+  const res = ss.getSheetByName('Results');
+  if (res && !res.getFilter()) { try { res.getRange(1, 1, Math.max(res.getMaxRows(), 2), 11).createFilter(); } catch (e) { Logger.log('Results filter: ' + e); } }
   const loc = ss.getSheetByName('Locations');
   if (loc && String(loc.getRange(1, PICK_COL).getValue()) === 'Store list (auto)') {
     protectHead_(loc.getRange(1, PICK_COL));

@@ -976,3 +976,21 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .cd-step.done .df-n { background: #1a7f45; }
 .cd-step .btn { flex: 0 0 auto; }
 @media (max-width: 420px) { .cd-step { flex-wrap: wrap; } .cd-step .btn { width: 100%; } }
+
+/* staff PIN page: one screen, no up/down scrolling or bounce (v1.26) */
+html:has(body.pin-lock) { overflow: hidden; overscroll-behavior: none; }
+body.pin-lock { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
+body.pin-lock .login-wrap { min-height: 0; height: calc(100dvh - 120px); }
+@media (max-height: 700px) {
+  body.pin-lock .login-card { padding: 18px 20px; }
+  body.pin-lock .login-logo { height: 34px; margin-bottom: 10px; }
+  body.pin-lock .login-card p { margin-bottom: 10px; }
+  body.pin-lock .keypad { gap: 8px; }
+  body.pin-lock .key { height: 50px; }
+}
+
+/* + New event menu (v1.26) */
+.pop-menu { position: absolute; z-index: 60; min-width: 230px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,.14); padding: 6px; }
+.pop-menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; background: none; border: 0; border-radius: 10px; padding: 10px 12px; cursor: pointer; font: inherit; color: inherit; }
+.pop-menu button:hover, .pop-menu button:focus-visible { background: #f5f1ea; }
+.pop-menu span { font-size: 13px; color: var(--muted, #6b6b6b); }

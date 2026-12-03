@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.25.0';
+  var APP_VERSION = '1.26.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -336,7 +336,27 @@
     Array.prototype.forEach.call(app.querySelectorAll('[data-filter]'), function (b) {
       b.onclick = function () { state.filter = b.getAttribute('data-filter'); viewHome(); };
     });
-    Array.prototype.forEach.call(app.querySelectorAll('[data-new]'), function (b) { b.onclick = openNewEvent; });
+    Array.prototype.forEach.call(app.querySelectorAll('[data-new]'), function (b) {
+      b.onclick = function (e) { e.stopPropagation(); events.length ? newMenu(b, events) : openNewEvent(); };
+    });
+  }
+
+  /* + New event: a small menu (new / duplicate an event) */
+  function newMenu(btn, events) {
+    var old = document.getElementById('newMenu');
+    if (old) { old.remove(); return; }
+    var m = document.createElement('div');
+    m.id = 'newMenu'; m.className = 'pop-menu'; m.setAttribute('role', 'menu');
+    m.innerHTML = '<button role="menuitem" data-m="new"><b>New event</b><span>Start from scratch</span></button>' +
+      '<button role="menuitem" data-m="dup"><b>Duplicate an event</b><span>Copy from a previous event</span></button>';
+    document.body.appendChild(m);
+    var r = btn.getBoundingClientRect();
+    m.style.top = (window.scrollY + r.bottom + 6) + 'px';
+    m.style.right = Math.max(8, document.documentElement.clientWidth - r.right) + 'px';
+    var off = function (e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', off, true); } };
+    setTimeout(function () { document.addEventListener('click', off, true); }, 0);
+    m.querySelector('[data-m="new"]').onclick = function () { m.remove(); document.removeEventListener('click', off, true); openNewEvent(); };
+    m.querySelector('[data-m="dup"]').onclick = function () { m.remove(); document.removeEventListener('click', off, true); openDuplicate(null, events); };
   }
 
   /* Events | Promoters switch at the top of the management pages */
@@ -559,13 +579,19 @@
     ['staff', 'Staff', 'Active staff: names, hourly rates, commissions'],
     ['settings', 'Event settings', 'Exchange rate, opening cash, max discount, threshold, daily targets, manager PIN']
   ];
-  function openDuplicate(ev) {
+  /* ev: the event to copy; or null with `list` (from + New event): pick it in "Copy from" */
+  function openDuplicate(ev, list) {
     var wrap = document.createElement('div');
     wrap.className = 'dialog-backdrop';
+    var pickList = (list || []).slice().sort(function (a, b) { return a.startDate > b.startDate ? -1 : 1; });
+    ev = ev || pickList[0];
     wrap.innerHTML =
       '<form class="card dialog" id="dupForm" role="dialog" aria-modal="true">' +
       '<h2>Duplicate event</h2>' +
-      '<p class="muted small" style="margin-top:0">Creates a new draft from <b>' + esc(ev.name) + '</b>. Tick what to bring over: the Info and Break-even parts are copied now, the rest when you launch the draft.</p>' +
+      (list ? '<div class="field"><label for="dFrom">Copy from</label><select class="input" id="dFrom">' + pickList.map(function (x) {
+        return '<option value="' + esc(x.id) + '">' + esc(x.name) + (x.startDate ? ' · ' + esc(x.startDate.slice(0, 7)) : '') + (x.status === 'Draft' ? ' (draft)' : '') + '</option>';
+      }).join('') + '</select></div>' : '') +
+      '<p class="muted small" style="margin-top:0">Creates a new draft from <b id="dSrc">' + esc(ev.name) + '</b>. Tick what to bring over: the Info and Break-even parts are copied now, the rest when you launch the draft.</p>' +
       '<div id="dupError"></div>' +
       '<div class="field"><label for="dName">Event name</label><input class="input" id="dName" required maxlength="80" value="' + esc(ev.name) + '"></div>' +
       '<div class="field"><label for="dVenue">Venue</label><input class="input" id="dVenue" maxlength="80" value="' + esc(ev.venue) + '"></div>' +
@@ -584,6 +610,13 @@
     wrap.addEventListener('click', function (e) { if (e.target === wrap) close(); });
     document.getElementById('dStart').onchange = function () { var e2 = document.getElementById('dEnd'); if (!e2.value || e2.value < this.value) e2.value = this.value; };
     var cb = function (k) { return wrap.querySelector('[data-copy="' + k + '"]'); };
+    var from = document.getElementById('dFrom');
+    if (from) from.onchange = function () {
+      ev = pickList.filter(function (x) { return x.id === from.value; })[0] || ev;
+      document.getElementById('dSrc').textContent = ev.name;
+      document.getElementById('dName').value = ev.name;
+      document.getElementById('dVenue').value = ev.venue || '';
+    };
     cb('qty').onchange = function () { if (this.checked) cb('products').checked = true; };
     cb('products').onchange = function () { if (!this.checked) cb('qty').checked = false; };
     document.getElementById('dupForm').onsubmit = function (e) {
@@ -1917,6 +1950,7 @@
   function render() {
     guardFn = null; unloadFn = null;
     lastHash = location.hash;
+    document.body.classList.remove('pin-lock'); // the staff PIN page sets it again
     if (promoLink) {
       if (!API_URL) return viewNotConfigured();
       return window.SHN_PROMO.promoter(promoLink.p, promoLink.u);
