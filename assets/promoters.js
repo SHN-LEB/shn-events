@@ -28,10 +28,7 @@
     (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject())
       .then(function () { S.toast(done); }, function () { S.toast('Select the text and copy it.'); });
   }
-  function share(title, text, link) {
-    if (navigator.share) navigator.share({ title: title, text: text, url: link }).catch(function () {});
-    else window.open('https://wa.me/?text=' + encodeURIComponent(text + '\n' + link), '_blank', 'noopener');
-  }
+  function share(title, text, link) { S.shareLink(title, text, link); }
   function rateText(p) {
     var parts = [];
     if (p.hourlyRate) parts.push(S.money(p.hourlyRate) + '/h');
@@ -394,11 +391,12 @@
       (iss.fixed.length ? '<div class="card pg-ok"><b>Fixed automatically</b> <span class="small">(same game, different spelling)</span><ul>' +
         iss.fixed.map(function (x) { return '<li>' + S.esc(x.from) + ' → <b>' + S.esc(x.to) + '</b></li>'; }).join('') + '</ul></div>' : '');
     el.innerHTML = issues + '<div class="note">Pick the games in the <b>Products</b> tab of the project sheet: choose each one from the dropdown in column A (Ref, price and category fill in by themselves). Then reload this page.</div>' +
-      '<div style="margin:12px 0"><a class="btn btn-ghost btn-sm" href="' + S.esc(p.sheetUrl) + '" target="_blank" rel="noopener">Open Google Sheet</a> <button class="btn btn-ghost btn-sm" id="reloadG">Reload</button></div>' +
+      '<div style="margin:12px 0"><a class="btn btn-ghost btn-sm" href="' + S.esc(p.sheetUrl) + '" target="_blank" rel="noopener">Open Google Sheet</a> <button class="btn btn-ghost btn-sm" id="reloadG">Reload</button> <button class="btn btn-ghost btn-sm" id="refCat" title="Adds games new in the SHN Catalogue to the dropdown, and reads new barcodes and pictures">Refresh catalogue</button></div>' +
       (list.length ? '<div class="card table-wrap"><table class="tbl"><thead><tr><th>Game</th><th>Ref</th><th>Category</th><th class="num">Price</th></tr></thead><tbody>' +
         list.map(function (x) { return '<tr><td><b>' + S.esc(x.name) + '</b></td><td class="muted">' + S.esc(x.ref) + '</td><td>' + S.esc(x.category) + '</td><td class="num">' + S.money(x.price) + '</td></tr>'; }).join('') +
         '</tbody></table></div>' : '<div class="card empty"><p class="muted">No games picked yet.</p></div>');
     document.getElementById('reloadG').onclick = function () { st.project = null; viewProject(p.id, 'games'); };
+    document.getElementById('refCat').onclick = function () { S.refreshCatalogue(this, 'project', p.id, function () { st.project = null; viewProject(p.id, 'games'); }); };
   }
 
   /* today at a glance, sized for a phone: promoter, in/out, people activated, games sold */
@@ -520,6 +518,7 @@
     drawSlip(ps).then(function (blob) {
       var name = 'SHN LEB payslip - ' + ps.promoter.name + '.png';
       var text = 'SHN LEB · ' + ps.project + '\nPayslip ' + ps.promoter.name + (slipPeriod(ps) ? ' · ' + slipPeriod(ps) : '') + '\nTotal pay: ' + usd2(ps.totals.total);
+      if (S.isDesktop()) return S.pictureDialog({ title: 'Payslip picture', blob: blob, name: name, text: text });
       var file = null;
       try { file = new File([blob], name, { type: 'image/png' }); } catch (e) { file = null; }
       if (file && navigator.canShare && navigator.canShare({ files: [file] })) {

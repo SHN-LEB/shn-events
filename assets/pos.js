@@ -2456,6 +2456,7 @@
       var text = summaryText(d);
       return drawSummary(d).then(function (blob) {
         var name = 'SHN LEB - ' + d.event + ' - Day ' + (d.day || '') + '.png';
+        if (blob && S.isDesktop && S.isDesktop()) return S.pictureDialog({ title: 'Day ' + (d.day || '') + ' summary', blob: blob, name: name, text: text });
         var file = null;
         try { file = blob && new File([blob], name, { type: 'image/png' }); } catch (e) { file = null; }
         if (!(file && navigator.canShare && navigator.canShare({ files: [file] }))) { showSummaryImage(blob, name, text); return; }

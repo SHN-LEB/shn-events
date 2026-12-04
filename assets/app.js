@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.26.0';
+  var APP_VERSION = '1.27.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -60,28 +60,58 @@
 
   /* ---------------- api */
   /* opts.token: send this token instead of the admin one; opts.quiet: don't redirect on auth errors */
+  /* v1.27: some iPhones (signed in to Google in Safari) get the POST redirected before it reaches the server; the browser
+     then sends a plain GET without the request, and the server only answers its health check ({app, version}).
+     We spot that answer, retry the POST, and as a last resort send the request in the address (the server reads it there too). */
+  var redirectLogged = false;
+  function bareAnswer(res) { return res && res.ok && res.app && !('error' in res) && Object.keys(res).length <= 3; }
+  function post(body, viaGet) {
+    var json = JSON.stringify(body);
+    var req = viaGet
+      ? fetch(API_URL + (API_URL.indexOf('?') < 0 ? '?' : '&') + 'p=' + encodeURIComponent(json), { method: 'GET', redirect: 'follow' })
+      : fetch(API_URL, { method: 'POST', body: json, redirect: 'follow' });
+    return req.then(function (r) {
+      if (!r.ok) { var e = new Error('The server did not answer (' + r.status + ').'); e.offline = true; throw e; }
+      return r.json();
+    }, function () {
+      var e = new Error('No connection. Check the internet and try again.');
+      e.offline = true;
+      throw e;
+    });
+  }
   function api(action, data, opts) {
     opts = opts || {};
     var body = Object.assign({ action: action, token: opts.token || getToken() }, data || {});
-    return fetch(API_URL, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' })
-      .then(function (r) {
-        if (!r.ok) { var e = new Error('The server did not answer (' + r.status + ').'); e.offline = true; throw e; }
-        return r.json();
-      }, function () {
-        var e = new Error('No connection. Check the internet and try again.');
-        e.offline = true;
-        throw e;
-      })
-      .then(function (res) {
-        if (!res.ok) {
-          if (res.code === 'auth' && !opts.token && !opts.quiet) { setToken(null); go('#/login'); }
-          var err = new Error(res.error || 'Something went wrong.');
-          err.code = res.code;
-          if (res.detail) err.detail = res.detail;
-          throw err;
+    var tries = 0;
+    function attempt() {
+      var viaGet = tries >= 2 && JSON.stringify(body).length < 6000;
+      return post(body, viaGet).then(function (res) {
+        if (action !== 'ping' && bareAnswer(res)) {
+          tries++;
+          if (tries <= 2 || (tries === 3 && JSON.stringify(body).length < 6000)) {
+            return new Promise(function (ok) { setTimeout(ok, 400 * tries); }).then(attempt);
+          }
+          var e = new Error('The server answered without the ' + (action === 'posData' ? 'product list' : 'result') + '. Try again.');
+          e.offline = true; e.detail = action + ': request lost on the way (' + tries + ' tries)';
+          throw e;
+        }
+        if (tries && !redirectLogged) {
+          redirectLogged = true;
+          reportError(new Error('Request redirected, recovered'), { where: 'api: ' + action, eventId: body.eventId || '' , detail: 'tries: ' + tries + (tries >= 3 ? ' (sent in the address)' : '') });
         }
         return res;
       });
+    }
+    return attempt().then(function (res) {
+      if (!res.ok) {
+        if (res.code === 'auth' && !opts.token && !opts.quiet) { setToken(null); go('#/login'); }
+        var err = new Error(res.error || 'Something went wrong.');
+        err.code = res.code;
+        if (res.detail) err.detail = res.detail;
+        throw err;
+      }
+      return res;
+    });
   }
 
   /* ---------------- helpers */
@@ -329,9 +359,10 @@
     app.innerHTML =
       sectionNav('events') +
       '<div class="page-head"><h1>Events</h1><button class="btn btn-accent" data-new>+ New event</button></div>' +
-      '<div id="overview"></div>' +
+      '<div id="overview"></div><div id="catIssues"></div>' +
       (events.length ? '<div class="chips">' + chips + '</div>' : '') + body;
     drawOverview();
+    drawCatIssues();
 
     Array.prototype.forEach.call(app.querySelectorAll('[data-filter]'), function (b) {
       b.onclick = function () { state.filter = b.getAttribute('data-filter'); viewHome(); };
@@ -364,6 +395,23 @@
     return '<nav class="section-nav">' + [['events', '#/', 'Events'], ['promoters', '#/promoters', 'Promoters']].map(function (x) {
       return '<a class="' + (x[0] === active ? 'active' : '') + '" href="' + x[1] + '">' + x[2] + '</a>';
     }).join('') + '</nav>';
+  }
+
+  /* v1.27: games in the SHN Catalogue missing a price, barcode, Unit / Case, Product Line or website picture */
+  function drawCatIssues() {
+    var el = document.getElementById('catIssues');
+    if (!el) return;
+    var show = function (list) {
+      el = document.getElementById('catIssues');
+      if (!el) return;
+      if (!list || !list.length) { el.innerHTML = ''; return; }
+      el.innerHTML = '<details class="card pg-warn cat-issues"><summary><b>SHN Catalogue: ' + list.length + (list.length === 1 ? ' game needs' : ' games need') + ' attention</b> ' +
+        '<span class="small">missing details the portal uses</span></summary><div class="table-wrap"><table class="tbl"><thead><tr><th>Game</th><th>Ref</th><th>Missing</th><th class="num">Row</th></tr></thead><tbody>' +
+        list.map(function (x) { return '<tr><td><b>' + esc(x.name) + '</b></td><td class="muted">' + esc(x.ref) + '</td><td>' + esc(x.missing.join(', ')) + '</td><td class="num">' + x.row + '</td></tr>'; }).join('') +
+        '</tbody></table></div><p class="small muted" style="margin:8px 0 0">Fix them in the SHN Catalogue, then use <b>Refresh catalogue</b> in an event\'s Settings or a project\'s Games tab.</p></details>';
+    };
+    if (state.catIssues) return show(state.catIssues);
+    api('catalogueIssues', {}, { quiet: true }).then(function (res) { state.catIssues = res.issues || []; show(state.catIssues); }).catch(function () {});
   }
 
   /* running events: today's figures, drawer and warnings */
@@ -649,7 +697,7 @@
     }
     return '' +
       '<div class="set-head"><div class="note">These values live in the <b>Settings</b> tab of the event\'s Google Sheet. Change them here with <b>Edit</b>, or in the sheet (then tap ↻). Name, dates, venue and opening hours are edited in <b>Info</b>.</div>' +
-      '<button class="btn btn-primary" id="setEdit">Edit</button></div>' +
+      '<div class="set-btns"><button class="btn btn-ghost" id="setCat" title="Adds games new in the SHN Catalogue, and reads new barcodes and pictures. Prices already in the event stay locked.">Refresh catalogue</button><button class="btn btn-primary" id="setEdit">Edit</button></div></div>' +
       '<h2 class="section-title">Event</h2>' +
       '<div class="kv">' +
       item('Dates', esc(fmtRange(ev.startDate, ev.endDate))) +
@@ -683,6 +731,20 @@
     body.innerHTML = settingsHtml(ev);
     wireSettings(ev);
     document.getElementById('setEdit').onclick = function () { editSettings(body, ev); };
+    document.getElementById('setCat').onclick = function () { refreshCatalogue(this, 'event', ev.id, null); };
+  }
+
+  /* v1.27: new games, barcodes and pictures from the SHN Catalogue, without waiting for the 6-hour cache */
+  function refreshCatalogue(btn, kind, id, done) {
+    var old = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Refreshing…';
+    api('refreshCatalogue', { kind: kind, id: id }).then(function (res) {
+      btn.disabled = false; btn.textContent = old;
+      var n = (res.added || []).length;
+      toast(n ? n + (n === 1 ? ' new game added: ' : ' new games added: ') + res.added.slice(0, 3).join(', ') + (n > 3 ? '…' : '') : 'Catalogue is up to date. Barcodes and pictures refreshed.');
+      state.catIssues = null;
+      if (done) done(res);
+    }).catch(function (err) { btn.disabled = false; btn.textContent = old; toast(err.message, true); });
   }
 
   /* v1.23: edit the Settings from the portal. Save writes into the event's Settings tab. */
@@ -763,11 +825,7 @@
     };
     document.getElementById('shareLink').onclick = function () {
       var text = 'SHN LEB · ' + ev.name + ': staff link for the POS, clock in/out and counts. Your manager gives you the PIN.';
-      if (navigator.share) {
-        navigator.share({ title: 'SHN LEB · ' + ev.name, text: text, url: link }).catch(function () {});
-      } else {
-        window.open('https://wa.me/?text=' + encodeURIComponent(text + '\n' + link), '_blank', 'noopener');
-      }
+      shareLink('SHN LEB · ' + ev.name, text, link);
     };
   }
 
@@ -1083,6 +1141,32 @@
   }
 
   /* ---------------- packing list / return list PDFs for the logistics team */
+  /* v1.27: when the list does not fit one A4 page, the games start on page 2 with the whole page: 2 columns if the rest fits,
+     else 3, else a full page in 3 columns and the rest on the next page (same rule). Measured in the print window. */
+  function pagerScript(rows, label, title) {
+    return '<script>(function(){' +
+      'var ROWS=' + JSON.stringify(rows).replace(/</g, '\\u003c') + ',LABEL=' + JSON.stringify(label) + ',TITLE=' + JSON.stringify(title).replace(/</g, '\\u003c') + ';' +
+      'var PAGE_W=749,PAGE_H=1060;document.body.style.width=PAGE_W+"px";' +
+      'if(document.body.scrollHeight<=PAGE_H||!ROWS.length)return;' +
+      'var sec=document.getElementById("prodSec"),btn=document.querySelector("body>button");' +
+      'function esc(t){return String(t).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c];});}' +
+      'function html(a){return a.map(function(r){return \'<div class="ln"><span class="nm">\'+esc(r[0])+\'</span><span class="q">\'+esc(r[1])+\'</span></div>\';}).join("");}' +
+      'var probe=document.createElement("div");probe.style.cssText="position:absolute;left:-99999px;top:0;width:"+PAGE_W+"px";document.body.appendChild(probe);' +
+      'function fits(a,n,h){probe.innerHTML=\'<div class="cols" style="columns:\'+n+\';column-fill:auto;height:\'+h+\'px">\'+html(a)+"</div>";var c=probe.firstChild;return c.scrollWidth<=c.clientWidth+1;}' +
+      'var pages=[],rest=ROWS.slice(),HEAD=58;' +
+      'while(rest.length){var h=PAGE_H-HEAD,n;' +
+      'if(fits(rest,2,h)){pages.push([2,rest]);break;}' +
+      'if(fits(rest,3,h)){pages.push([3,rest]);break;}' +
+      'var lo=1,hi=rest.length;while(lo<hi){var m=Math.ceil((lo+hi)/2);if(fits(rest.slice(0,m),3,h))lo=m;else hi=m-1;}' +
+      'pages.push([3,rest.slice(0,lo)]);rest=rest.slice(lo);}' +
+      'probe.remove();var tot=document.getElementById("prodTot").outerHTML;sec.remove();' +
+      'var all=pages.length+1,out="";' +
+      'pages.forEach(function(p,i){out+=\'<div class="pg2"><div class="hd2"><b>\'+esc(TITLE)+\'</b><span>\'+esc(LABEL+(i?" (continued)":""))+\'</span><span class="pn">Page \'+(i+2)+" of "+all+\'</span></div><div class="cols" style="columns:\'+p[0]+\'">\'+html(p[1])+"</div>"+(i===pages.length-1?tot:"")+"</div>";});' +
+      'var wrap=document.createElement("div");wrap.innerHTML=out;document.body.insertBefore(wrap,btn);' +
+      'var p1=document.querySelector(".hd .s");if(p1)p1.innerHTML+="<br>Page 1 of "+all;' +
+      '})();<\/script>';
+  }
+
   function stockListPdf(ev, kind) {
     var w = window.open('', '_blank');
     if (!w) { toast('Allow pop-ups for this site to make the PDF.', true); return; }
@@ -1112,16 +1196,18 @@
         'h2{font-size:10pt;margin:16px 0 5px;color:#EB5C24;text-transform:uppercase;letter-spacing:.04em}' +
         'table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:2px 4px;text-align:left;vertical-align:top}th{font-size:8pt;color:#666;font-weight:600}.n{text-align:right;width:44px;font-weight:700}' +
         '.cols{column-gap:14px;column-rule:1px solid #e3ddd5}.ln{display:flex;gap:6px;border-bottom:1px solid #eee;padding:1.6px 0;break-inside:avoid}.nm{flex:1}.q{font-weight:700;min-width:22px;text-align:right}' +
-        '.tot{color:#666;font-size:8.5pt;margin-top:4px}.top{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-bottom:8px}.top h2{margin-top:4px}.nt{display:block;color:#777;font-size:7.5pt;line-height:1.25}.sec{margin-top:18px}button{margin-top:10px;padding:8px 14px}@media print{button{display:none}}</style></head><body>' +
+        '.tot{color:#666;font-size:8.5pt;margin-top:4px}.pg2{break-before:page;page-break-before:always;padding-top:2px}.hd2{display:flex;gap:12px;align-items:baseline;border-bottom:2px solid #EB5C24;padding-bottom:4px;margin-bottom:8px}.hd2 span{color:#EB5C24;font-weight:700;text-transform:uppercase;font-size:9pt;letter-spacing:.04em}.hd2 .pn{margin-left:auto;color:#666;font-weight:400;text-transform:none}.top{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-bottom:8px}.top h2{margin-top:4px}.nt{display:block;color:#777;font-size:7.5pt;line-height:1.25}.sec{margin-top:18px}button{margin-top:10px;padding:8px 14px}@media print{button{display:none}}</style></head><body>' +
         '<div class="hd"><img src="' + logo + '" alt="SHN"><b>' + title + ' · ' + esc(ev.name) + '</b><span class="s">' + esc(fmtRange(ev.startDate, ev.endDate)) + (ev.venue ? ' · ' + esc(ev.venue) : '') +
         '<br>' + (ret ? 'Stock left on ' : 'Made ') + esc(new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) + '</span></div>' +
         '<div class="top"><div><h2>Tools &amp; materials</h2>' + (mats.length ? mats.map(function (m) {
           return '<div class="ln"><span class="nm">' + esc(m.name) + (m.notes ? '<span class="nt">' + esc(m.notes) + '</span>' : '') + '</span><span class="q">' + num(m.qty) + '</span></div>';
         }).join('') : '<div class="tot">None listed.</div>') + '</div>' +
         '<div><h2>Demo units</h2>' + (demos.length ? list(demos, function (i) { return i.demo; }) : '<div class="tot">None.</div>') + '</div></div>' +
-        '<div class="sec"><h2>' + (ret ? 'Products' : 'Opening stock') + '</h2>' + (products.length ? '<div class="cols" style="columns:' + cols + '">' + list(products, qOf) + '</div>' : '<div class="tot">None.</div>') +
-        '<div class="tot">' + num(products.length) + ' products · ' + num(total) + ' units' + (ret ? ' left (sold-out products not listed)' : '') + '</div></div>' +
-        '<button onclick="print()">Print / save as PDF</button></body></html>';
+        '<div class="sec" id="prodSec"><h2>' + (ret ? 'Products' : 'Opening stock') + '</h2>' + (products.length ? '<div class="cols" style="columns:' + cols + '">' + list(products, qOf) + '</div>' : '<div class="tot">None.</div>') +
+        '<div class="tot" id="prodTot">' + num(products.length) + ' products · ' + num(total) + ' units' + (ret ? ' left (sold-out products not listed)' : '') + '</div></div>' +
+        '<button onclick="print()">Print / save as PDF</button>' +
+        pagerScript(products.map(function (i) { return [i.name, num(qOf(i))]; }), ret ? 'Products' : 'Opening stock', title + ' · ' + ev.name) +
+        '</body></html>';
       w.document.open(); w.document.write(html); w.document.close();
       w.onload = function () { setTimeout(function () { try { w.print(); } catch (e) { /* the button is there */ } }, 300); };
     }).catch(function (err) {
@@ -1697,6 +1783,65 @@
       document.body.appendChild(a); a.click(); a.remove();
     };
   }
+  /* ---------------- transport calculator (v1.27): km driven × tank price ÷ km per tank */
+  function trRow(e) {
+    var t = (e && e.transport) || {};
+    var v = function (x) { return x ? Number(x).toLocaleString('en-US') : ''; };
+    return '<div class="tr-row" data-xid="' + esc((e && e.id) || '') + '" data-date="' + esc((e && e.date) || '') + '">' +
+      '<div class="field"><label>Fuel tank price (20 L)</label><input class="input tr-tank" inputmode="decimal" placeholder="$" value="' + v(t.tank) + '"></div>' +
+      '<div class="field"><label>Km per tank</label><input class="input tr-kmt" inputmode="numeric" placeholder="km" value="' + v(t.kmTank) + '"></div>' +
+      '<div class="field"><label>Km driven</label><input class="input tr-km" inputmode="numeric" placeholder="km" value="' + v(t.km) + '"></div>' +
+      '<div class="tr-total"><span class="small muted">Total</span><b class="tr-sum">–</b></div>' +
+      '<div class="tr-act"><button class="btn btn-primary btn-sm tr-save" type="button">' + (e ? 'Save' : 'Add') + '</button>' +
+      (e ? '<button class="link-btn neg tr-del" type="button">Remove</button>' : '') + '</div></div>';
+  }
+  function transportCard(list) {
+    var saved = list.filter(function (e) { return e.transport && e.id; });
+    return '<section class="card card-pad tr-card" id="trCard"><h3 style="margin-top:0">Transportation</h3>' +
+      '<div id="trRows">' + saved.map(trRow).join('') + trRow(null) + '</div>' +
+      '<button class="btn btn-ghost btn-sm" id="trPlus" type="button">+ Add another</button><div id="trErr"></div></section>';
+  }
+  function wireTransport(body, ev, reload) {
+    var box = document.getElementById('trRows');
+    if (!box) return;
+    function n(x) { return Number(String(x || '').replace(/[^0-9.]/g, '')) || 0; }
+    function calc(r) {
+      var tank = n(r.querySelector('.tr-tank').value), kmt = n(r.querySelector('.tr-kmt').value), km = n(r.querySelector('.tr-km').value);
+      r.querySelector('.tr-sum').textContent = tank && kmt && km ? money(Math.round(km * tank / kmt * 100) / 100) : '–';
+      return { tank: tank, kmTank: kmt, km: km };
+    }
+    function wire(r) {
+      Array.prototype.forEach.call(r.querySelectorAll('input'), function (i) {
+        i.oninput = function () {
+          if (!i.classList.contains('tr-tank')) { var d = Math.round(n(i.value)); i.value = d ? d.toLocaleString('en-US') : ''; }
+          calc(r);
+        };
+      });
+      calc(r);
+      r.querySelector('.tr-save').onclick = function () {
+        var t = calc(r), xid = r.getAttribute('data-xid'), btn = this;
+        if (!t.tank || !t.kmTank || !t.km) { document.getElementById('trErr').innerHTML = '<div class="form-error">Fill the tank price, km per tank and km driven.</div>'; return; }
+        btn.disabled = true;
+        api(xid ? 'updateExpense' : 'addExpense', { id: ev.id, expenseId: xid || undefined,
+          expense: { date: r.getAttribute('data-date') || todayIso(), transport: t } })
+          .then(function () { toast(xid ? 'Transport updated.' : 'Transport added.'); reload(); })
+          .catch(function (err) { btn.disabled = false; document.getElementById('trErr').innerHTML = '<div class="form-error">' + esc(err.message) + '</div>'; });
+      };
+      var del = r.querySelector('.tr-del');
+      if (del) del.onclick = function () {
+        if (!window.confirm('Remove this transport entry?')) return;
+        api('deleteExpense', { id: ev.id, expenseId: r.getAttribute('data-xid') }).then(function () { toast('Transport removed.'); reload(); })
+          .catch(function (err) { toast(err.message, true); });
+      };
+    }
+    Array.prototype.forEach.call(box.children, wire);
+    document.getElementById('trPlus').onclick = function () {
+      box.insertAdjacentHTML('beforeend', trRow(null));
+      wire(box.lastElementChild);
+      box.lastElementChild.querySelector('.tr-tank').focus();
+    };
+  }
+
   /* ---------------- expenses, dashboard, P&L */
   function viewPnl(body, ev, tab) {
     if (!state.pnl || state.pnl.id !== ev.id) {
@@ -1725,6 +1870,7 @@
         '<div class="field"><label>Amount LBP</label><input class="input" id="exLbp" inputmode="numeric" placeholder="0"></div>' +
         '</div><div id="exErr"></div><button class="btn btn-primary" id="exAdd" type="submit">Add expense</button>' +
         '<span class="small muted" style="margin-left:10px">LBP is converted at ' + num(p.fxRate) + ' LBP / $. Staff pay is added to the P&L automatically, don\'t enter it here.</span></form>' +
+        transportCard(p.expenses) +
         '<div class="toolbar"><h2 class="section-title" style="margin:6px 0">Expenses · ' + money(L.expenses) + '</h2><button class="btn btn-ghost" id="pnlRefresh">Refresh</button></div>' +
         (p.expenses.length ? '<div class="card table-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Type</th><th>Description</th><th class="num">USD</th><th class="num">LBP</th><th class="num">Total USD</th><th></th></tr></thead><tbody>' +
           p.expenses.map(function (e) {
@@ -1786,6 +1932,7 @@
     var pb = document.getElementById('pdfBtn');
     if (pb) pb.onclick = function () { pdfReport(ev); };
     if (tab === 'expenses') {
+      wireTransport(body, ev, function () { state.pnl = null; viewPnl(body, ev, tab); });
       var lb = document.getElementById('exLbp');
       lb.oninput = function () { var n = Math.round(Number(lb.value.replace(/[^0-9]/g, ''))); lb.value = n ? n.toLocaleString('en-US') : ''; };
       document.getElementById('expForm').onsubmit = function (e) {
@@ -1911,7 +2058,7 @@
       device: navigator.userAgent.slice(0, 200),
       version: APP_VERSION,
       message: String((err && err.message) || err).slice(0, 500),
-      details: String((err && (err.detail || err.stack)) || '').slice(0, 1500)
+      details: String(ctx.detail || (err && (err.detail || err.stack)) || '').slice(0, 1500)
     };
     try {
       fetch(API_URL, { method: 'POST', body: JSON.stringify({ action: 'logError', error: e }) }).catch(function () {});
@@ -1971,7 +2118,47 @@
     return viewHome();
   }
 
+  /* v1.27: a computer (mouse, no touch) gets Copy / Download instead of the phone share menu */
+  function isDesktop() {
+    try { return window.matchMedia('(pointer: fine)').matches && !('ontouchstart' in window) && !(navigator.maxTouchPoints > 0); } catch (e) { return false; }
+  }
+  function copyText(text, done) {
+    return (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () { toast(done || 'Copied.'); },
+      function () { toast('Select the text and copy it.'); });
+  }
+  /* the picture on a computer: Copy picture (paste in WhatsApp Web or an email), Download picture, Copy text */
+  function pictureDialog(o) {
+    var url = URL.createObjectURL(o.blob);
+    var wrap = document.createElement('div');
+    wrap.className = 'dialog-backdrop';
+    var canCopy = !!(navigator.clipboard && window.ClipboardItem);
+    wrap.innerHTML = '<div class="card dialog ps-img-dlg"><h2>' + esc(o.title || 'Picture') + '</h2><img class="summary-img" src="' + url + '" alt="">' +
+      (o.text ? '<p class="small muted" style="white-space:pre-line">' + esc(o.text) + '</p>' : '') +
+      '<div class="dialog-actions" style="flex-wrap:wrap"><button class="btn btn-ghost" data-x>Close</button>' +
+      (o.text ? '<button class="btn btn-ghost" data-text>Copy text</button>' : '') +
+      '<a class="btn btn-ghost" href="' + url + '" download="' + esc(o.name) + '">Download picture</a>' +
+      (canCopy ? '<button class="btn btn-accent" data-pic>Copy picture</button>' : '') + '</div></div>';
+    document.body.appendChild(wrap);
+    var close = function () { wrap.remove(); URL.revokeObjectURL(url); };
+    wrap.querySelector('[data-x]').onclick = close;
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) close(); });
+    var t = wrap.querySelector('[data-text]');
+    if (t) t.onclick = function () { copyText(o.text, 'Text copied.'); };
+    var pic = wrap.querySelector('[data-pic]');
+    if (pic) pic.onclick = function () {
+      navigator.clipboard.write([new ClipboardItem({ 'image/png': o.blob })]).then(function () { toast('Picture copied: paste it in WhatsApp Web or an email.'); },
+        function () { toast('This browser can\'t copy pictures: use Download picture.', true); });
+    };
+  }
+  /* a link to share: the share menu on a phone, copied with its message on a computer */
+  function shareLink(title, text, link) {
+    if (isDesktop()) return copyText(text + '\n' + link, 'Link and message copied: paste them in WhatsApp or an email.');
+    if (navigator.share) navigator.share({ title: title, text: text, url: link }).catch(function () {});
+    else window.open('https://wa.me/?text=' + encodeURIComponent(text + '\n' + link), '_blank', 'noopener');
+  }
+
   window.SHN = {
+    isDesktop: isDesktop, pictureDialog: pictureDialog, shareLink: shareLink, copyText: copyText, refreshCatalogue: refreshCatalogue,
     api: api, esc: esc, num: num, money: money, toast: toast, fmtRange: fmtRange, phase: phase,
     version: APP_VERSION, reportError: reportError,
     app: app, topbarRight: topbarRight, isAdmin: function () { return !!getToken(); },

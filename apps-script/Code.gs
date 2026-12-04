@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.26.0';
+const APP_VERSION = '1.27.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -117,7 +117,7 @@ const EVENT_TABS = [
   ['Counts', ['Count ID', 'Counted At', 'Ref Code', 'Product', 'Expected Sellable', 'Counted Sellable', 'Diff Sellable', 'Expected Demo', 'Counted Demo', 'Diff Demo', 'Counted By', 'Purpose', 'Day',
     'First Count Sellable', 'First Count Demo', 'Checks Before Saving', 'Note']],
   ['Days', DAYS_HEADERS],
-  ['Expenses', ['Expense ID', 'Date', 'Type', 'Description', 'Amount USD', 'Amount LBP', 'Total USD', 'Added At']],
+  ['Expenses', ['Expense ID', 'Date', 'Type', 'Description', 'Amount USD', 'Amount LBP', 'Total USD', 'Added At', 'Fuel Tank USD (20 L)', 'Km per Tank', 'Km Driven']],
   ['Customers', CUSTOMERS_HEADERS],
   ['Refills', REFILLS_HEADERS],
   ['Demos', DEMOS_HEADERS],
@@ -144,9 +144,9 @@ function setup() {
 
   let master = null;
   const masterId = props.getProperty('MASTER_ID');
-  if (masterId) { try { master = SpreadsheetApp.openById(masterId); } catch (e) { master = null; } }
+  if (masterId) { try { master = openSS_(masterId); } catch (e) { master = null; } }
   if (!master) {
-    master = SpreadsheetApp.create('SHN LEB Events — Master');
+    master = createSS_('SHN LEB Events — Master');
     DriveApp.getFileById(master.getId()).moveTo(folder);
     props.setProperty('MASTER_ID', master.getId());
   }
@@ -157,7 +157,7 @@ function setup() {
   try { fillProductList_(loadCatalogue_()); } catch (e) { Logger.log('Default product list: ' + e); }
   listProjects_().forEach(function (p) {
     try {
-      const pss = SpreadsheetApp.openById(p.sheetId);
+      const pss = openSS_(p.sheetId);
       readPromoters_(pss); ensureListingsTab_(pss); protectProject_(pss);
       try { syncProjectStores_(pss); } catch (e) { Logger.log('Store list, project ' + p.name + ': ' + e); }
       PROJECT_TABS.forEach(function (t) { const sh = pss.getSheetByName(t[0]); if (sh) formatAmounts_(sh); });
@@ -168,7 +168,7 @@ function setup() {
   // lock the protected ranges of every event sheet already made, and add its Info and Break-even tabs
   listEvents_().forEach(function (ev) {
     if (!ev.sheetId) return;
-    try { const ess = SpreadsheetApp.openById(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
+    try { const ess = openSS_(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
   });
 
@@ -200,10 +200,16 @@ function ensureMasterTabs_(ss) {
 }
 
 /* adds header cells that a newer version expects (existing columns are never moved) */
+/* v1.27: a header the app needs that is not in the sheet is added (in its usual place if free, else after the table) */
 function ensureHeaders_(sh, headers) {
-  const have = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0];
+  sh = rawOf_(sh);
+  const have = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(function (h) { return normKey_(headText_(h)); });
   headers.forEach(function (h, i) {
-    if (h && !String(have[i] || '').trim()) sh.getRange(1, i + 1).setValue(h).setFontWeight('bold').setBackground('#eef1f6');
+    if (!h || have.indexOf(normKey_(h)) >= 0) return;
+    let col = i + 1;
+    if (have[i]) { col = have.length + 1; while (have[col - 1]) col++; }
+    sh.getRange(1, col).setValue(h).setFontWeight('bold').setBackground('#eef1f6');
+    have[col - 1] = normKey_(h);
   });
 }
 
@@ -243,6 +249,7 @@ function amountFormat_(header) {
 /* sets the comma formats on a tab's amount columns (header in row 1). Columns the app already formats with commas are left as they are.
    fixText: numbers that older versions saved as text become real numbers (only on tabs without formulas) */
 function formatAmounts_(sh, fixText) {
+  sh = rawOf_(sh); // by header text, on the actual columns
   const w = sh.getLastColumn();
   if (!w) return;
   const head = sh.getRange(1, 1, 1, w).getValues()[0];
@@ -306,7 +313,10 @@ function formatEventSheet_(ss) {
 
 /* ------------------------------------------------------------------ http */
 
-function doGet() {
+function doGet(e) {
+  // v1.27: a request can also arrive in the address (?p=…), when a phone's browser turned the POST into a GET
+  const p = e && e.parameter && e.parameter.p;
+  if (p) return doPost({ postData: { contents: p } });
   return json_({ ok: true, app: 'SHN LEB Events', version: APP_VERSION });
 }
 
@@ -341,6 +351,8 @@ function route_(req) {
     case 'saveSettings': requireAdmin_(req); return { event: saveEventSettings_(req.id, req.settings || {}, req.staff) };
     case 'saveBreakeven': requireAdmin_(req); return { event: saveBreakeven_(req.id, req.breakeven) };
     case 'saveLearnings': requireAdmin_(req); return { learnings: saveLearnings_(req.id, req.learnings) };
+    case 'refreshCatalogue': requireAdmin_(req); return refreshCatalogue_(req.kind, req.id);
+    case 'catalogueIssues': requireAdmin_(req); return { issues: catalogueIssues_() };
     case 'catalogueNames': requireAdmin_(req); return { names: catalogueNames_() };
     case 'overview': requireAdmin_(req); return { overview: overview_() };
     case 'setRefill': requireAdmin_(req); return { refill: setRefill_(req.id, req.requestId, req.status, req.toStock) };
@@ -370,6 +382,7 @@ function route_(req) {
     case 'daySummary': requireEventAccess_(req, req.eventId); return { summary: daySummary_(req.eventId, req.day) };
     case 'eventReport': requireAdmin_(req); return { report: eventReport_(req.id) };
     case 'addExpense': requireAdmin_(req); return { expense: addExpense_(req.id, req.expense) };
+    case 'updateExpense': requireAdmin_(req); return { expense: addExpense_(req.id, req.expense, req.expenseId) };
     case 'deleteExpense': requireAdmin_(req); return { deleted: deleteExpense_(req.id, req.expenseId) };
     case 'pnl': requireAdmin_(req); return { pnl: pnl_(req.id, req.writeSheet !== false) };
     // promoters
@@ -407,10 +420,16 @@ function userError_(message, code) {
 function adminLogin_(req) {
   const given = String(req.password || '').trim();
   const real = String(masterSetting_('ADMIN_PASSWORD') || '').trim();
+  // v1.27: 5 wrong passwords lock the admin login for 10 minutes (for everyone: the portal is a public page)
+  const cache = CacheService.getScriptCache();
+  const fails = Number(cache.get('adminfails') || 0);
+  if (fails >= 5) throw userError_('Too many wrong passwords. Wait 10 minutes and try again.', 'locked');
   if (!given || !real || given !== real) {
+    cache.put('adminfails', String(fails + 1), 600);
     Utilities.sleep(800);
-    throw userError_('Wrong password.', 'bad_password');
+    throw userError_(fails + 1 >= 5 ? 'Wrong password. The login is now locked for 10 minutes.' : 'Wrong password.', 'bad_password');
   }
+  cache.remove('adminfails');
   const exp = Date.now() + TOKEN_HOURS * 3600 * 1000;
   return { token: signToken_('admin', exp), expires: exp, masterUrl: master_().getUrl() };
 }
@@ -454,10 +473,189 @@ function requireEventAccess_(req, eventId) {
 
 /* ------------------------------------------------------------------ master sheet */
 
+/* ------------------------------------------------------------------ v1.27 tables found by their header text
+   Every spreadsheet the app opens goes through openSS_(): its known tables (event, project and master tabs) are read and
+   written by header name, not by column position. The code keeps using the app's own column numbers (the header lists
+   below); they are translated to wherever that header is in the sheet. So columns can be moved or inserted (Units/Box…)
+   without breaking anything. A header the app needs that is missing gives a clear error naming it.
+   Header rows stay locked (protectHead_). */
+const SS_OPEN_ = {};
+function openSS_(id) {
+  id = String(id || '').trim();
+  return SS_OPEN_[id] || (SS_OPEN_[id] = wrapSS_(SpreadsheetApp.openById(id)));
+}
+function createSS_(name) { return wrapSS_(SpreadsheetApp.create(name)); }
+function rawOf_(x) { return x && x.__raw ? x.__raw : x; }
+
+/* the app's header lists by tab name (a name used in several kinds of sheet has several lists: the best match is used) */
+let CANON_ = null;
+function canonLists_() {
+  if (CANON_) return CANON_;
+  CANON_ = {};
+  const add = function (name, list) { (CANON_[name] = CANON_[name] || []).push(list); };
+  EVENT_TABS.forEach(function (t) { if (t[0] !== 'P&L' && t[0] !== 'Sales Tracker') add(t[0], t[1]); });
+  Object.keys(LATE_TABS).forEach(function (n) { if (!EVENT_TABS.some(function (t) { return t[0] === n; })) add(n, LATE_TABS[n]); });
+  Object.keys(MASTER_TABS).forEach(function (n) {
+    add(n, n === 'Projects' ? MASTER_TABS.Projects.concat(['']).concat(STORE_LIST_HEAD).concat(['']).concat(PRODUCT_LIST_HEAD) : MASTER_TABS[n]);
+  });
+  PROJECT_TABS.forEach(function (t) { add(t[0], t[0] === 'Locations' ? t[1].concat(['', '', 'Store list (auto)']) : t[1]); });
+  return CANON_;
+}
+function headText_(v) {
+  const s = String(v == null ? '' : v).trim();
+  const m = s.match(/^=\s*\{\s*"([^"]*)"/); // a header made by a formula ("={"Ref Code";…}")
+  return m ? m[1] : s;
+}
+
+/* where each of the app's columns is in the sheet: idx[k] = 0-based sheet column of app column k (-1: not there) */
+function tableMap_(name, headRow) {
+  const head = (headRow || []).map(function (h) { return normKey_(headText_(h)); });
+  const lists = canonLists_()[name] || [];
+  if (!head.some(Boolean) || !lists.length) return { identity: true, name: name };
+  let best = null;
+  lists.forEach(function (canon) {
+    const used = {};
+    let hits = 0;
+    const idx = canon.map(function (h) {
+      const k = normKey_(h);
+      if (!k) return -1;
+      for (let i = 0; i < head.length; i++) if (!used[i] && head[i] === k) { used[i] = 1; hits++; return i; }
+      return -1;
+    });
+    if (!best || hits > best.hits) best = { canon: canon, idx: idx, hits: hits, head: head, used: used };
+  });
+  best.name = name;
+  return best;
+}
+/* the sheet column (1-based) of app column k (1-based) */
+function mapCol_(m, k) {
+  if (m.identity || k > m.canon.length) return k;
+  const i = m.idx[k - 1];
+  if (i >= 0) return i + 1;
+  // not in the sheet: its usual place if that column is free (a header added by a later version), else a clear error
+  if (!m.head[k - 1] && !m.used[k - 1]) return k;
+  throw missingCol_(m, k);
+}
+function missingCol_(m, k) {
+  return userError_(m.name + ' tab: the column "' + (m.canon[k - 1] || '#' + k) + '" is missing. Put its header back in row 1 (the app finds columns by their header).', 'missing_column');
+}
+/* reading a missing column: '' if it simply is not there yet (added by a later version); an error if a header the app does not know
+   took its place (renamed) */
+function missingRead_(m, k) {
+  if (!m.canon[k - 1]) return;
+  const h = m.head[k - 1];
+  if (h && !m.used[k - 1]) throw missingCol_(m, k);
+}
+
+function wrapSS_(ss) {
+  if (!ss || ss.__raw) return ss;
+  const tabs = {};
+  const wrap = function (sh) {
+    if (!sh) return sh;
+    const n = sh.getName();
+    if (!canonLists_()[n]) return sh;
+    if (!tabs[n] || rawOf_(tabs[n]) !== sh) tabs[n] = wrapTable_(sh);
+    return tabs[n];
+  };
+  return new Proxy(ss, { get: function (t, p) {
+    if (p === '__raw') return t;
+    if (p === 'getSheetByName') return function (n) { return wrap(t.getSheetByName(n)); };
+    if (p === 'getSheets') return function () { return t.getSheets().map(wrap); };
+    if (p === 'insertSheet') return function () { return wrap(t.insertSheet.apply(t, arguments)); };
+    if (p === 'deleteSheet' || p === 'setActiveSheet') return function (sh) { delete tabs[sh.getName()]; return t[p](rawOf_(sh)); };
+    const v = t[p];
+    return typeof v === 'function' ? v.bind(t) : v;
+  } });
+}
+
+function wrapTable_(sh) {
+  let m = null;
+  const name = sh.getName();
+  const mapOf = function (head) {
+    if (m && !head) return m;
+    if (!head) { const w = sh.getLastColumn(); head = w ? sh.getRange(1, 1, 1, w).getValues()[0] : []; }
+    return (m = tableMap_(name, head));
+  };
+  const range = function (r, c, nr, nc) {
+    if (typeof r === 'string') return sh.getRange(r); // A1 notation: as written
+    nr = nr || 1; nc = nc || 1;
+    const map = mapOf();
+    if (r === 1) m = null; // the header row may change: read again next time
+    if (map.identity) return sh.getRange(r, c, nr, nc);
+    const cols = [];
+    for (let k = c; k < c + nc; k++) cols.push(mapCol_(map, k));
+    let contiguous = true;
+    for (let i = 1; i < cols.length; i++) if (cols[i] !== cols[i - 1] + 1) contiguous = false;
+    if (contiguous) return sh.getRange(r, cols[0], nr, nc);
+    const parts = [];
+    cols.forEach(function (col, i) {
+      const last = parts[parts.length - 1];
+      if (last && col === last.col + last.n) last.n++; else parts.push({ col: col, from: i, n: 1 });
+    });
+    return multiRange_(sh, r, nr, parts);
+  };
+  const values = function () {
+    const all = sh.getDataRange().getValues();
+    const map = mapOf(all[0] || []);
+    if (map.identity) return all;
+    const width = Math.max(map.canon.length, all[0] ? all[0].length : 0);
+    return all.map(function (row) {
+      const out = new Array(width);
+      for (let k = 1; k <= width; k++) {
+        let col = -1;
+        if (k > map.canon.length) col = k;
+        else if (map.idx[k - 1] >= 0) col = map.idx[k - 1] + 1;
+        else if (!map.head[k - 1] && !map.used[k - 1]) col = k;
+        else if (row === all[0]) missingRead_(map, k);
+        out[k - 1] = col > 0 && col <= row.length ? row[col - 1] : '';
+      }
+      return out;
+    });
+  };
+  const reset = function (fn) { return function () { m = null; return fn.apply(sh, arguments); }; };
+  return new Proxy(sh, { get: function (t, p) {
+    if (p === '__raw') return t;
+    if (p === 'getRange') return range;
+    if (p === 'getDataRange') return function () { return { getValues: values, getLastRow: function () { return t.getLastRow(); } }; };
+    if (/^(insert|delete)Column/.test(String(p))) return reset(t[p]);
+    if (p === 'colOf') return function (header) { // the sheet column of a header (1-based), or 0
+      const map = mapOf();
+      if (map.identity) return 0;
+      const k = map.canon.indexOf(header);
+      return k >= 0 && map.idx[k] >= 0 ? map.idx[k] + 1 : 0;
+    };
+    const v = t[p];
+    return typeof v === 'function' ? v.bind(t) : v;
+  } });
+}
+
+/* a range over columns that are not next to each other in the sheet: every call goes to each part */
+function multiRange_(sh, r, nr, parts) {
+  const ranges = parts.map(function (p) { return { p: p, rg: sh.getRange(r, p.col, nr, p.n) }; });
+  const slice = function (values, p) { return values.map(function (row) { return row.slice(p.from, p.from + p.n); }); };
+  const self = new Proxy({}, { get: function (o, p) {
+    if (p === 'getValues' || p === 'getFormulas' || p === 'getNumberFormats' || p === 'getDisplayValues') return function () {
+      const got = ranges.map(function (x) { return x.rg[p](); });
+      const out = [];
+      for (let i = 0; i < nr; i++) { let row = []; got.forEach(function (g) { row = row.concat(g[i]); }); out.push(row); }
+      return out;
+    };
+    if (p === 'getValue') return function () { return ranges[0].rg.getValue(); };
+    if (p === 'setValues' || p === 'setFormulas' || p === 'setNumberFormats') return function (v) { ranges.forEach(function (x) { x.rg[p](slice(v, x.p)); }); return self; };
+    if (p === 'protect') return function () { return multiOf_(ranges.map(function (x) { return x.rg.protect(); })); };
+    return function () { const a = arguments; ranges.forEach(function (x) { x.rg[p].apply(x.rg, a); }); return self; };
+  } });
+  return self;
+}
+function multiOf_(objs) {
+  const self = new Proxy({}, { get: function (o, p) { return function () { const a = arguments; objs.forEach(function (x) { x[p].apply(x, a); }); return self; }; } });
+  return self;
+}
+
 function master_() {
   const id = PropertiesService.getScriptProperties().getProperty('MASTER_ID');
   if (!id) throw userError_('The back office is not set up yet. Run setup() in Apps Script.', 'not_setup');
-  return SpreadsheetApp.openById(id);
+  return openSS_(id);
 }
 
 function masterSetting_(key) {
@@ -609,7 +807,7 @@ function saveInfo_(id, data) {
   found.sheet.getRange(found.row, 2, 1, 5).setNumberFormat('@').setValues([[f.name, f.type, f.venue, f.startDate, f.endDate]]);
   found.sheet.getRange(found.row, 11).setNumberFormat('@').setValue(JSON.stringify(info));
   if (!isDraft_(ev) && ev.sheetId) {
-    setEventSettings_(SpreadsheetApp.openById(ev.sheetId), {
+    setEventSettings_(openSS_(ev.sheetId), {
       'Event Name': f.name, 'Type': f.type, 'Venue': f.venue, 'Start Date': f.startDate, 'End Date': f.endDate, 'Opening Hours': info.openingHours || ''
     });
     try { writeEventDocs_(rowToEvent_(findEventRow_(id).values), 'info'); } catch (e) { logError_(e, { where: 'event Info tab' }); }
@@ -733,7 +931,7 @@ function saveEventSettings_(id, data, staff) {
     map[x[1]] = v;
   });
   if ('pin' in data && 'managerPin' in data && map['PIN'] === map['Manager PIN']) throw userError_('The staff PIN and the manager PIN must be different.', 'invalid');
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   if (Array.isArray(staff)) writeStaff_(ss, staff); // checked first: nothing is written if a staff row is wrong
   setEventSettings_(ss, map);
   return getEvent_(id);
@@ -791,7 +989,7 @@ function launchEvent_(id) {
     if (!isDraft_(ev)) return getEvent_(id);
     const catalogue = loadCatalogue_();
     const folder = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('FOLDER_ID'));
-    const ss = SpreadsheetApp.create(sheetName_(ev));
+    const ss = createSS_(sheetName_(ev));
     DriveApp.getFileById(ss.getId()).moveTo(folder);
     ev.openingHours = (ev.info && ev.info.openingHours) || '';
     buildEventSheet_(ss, ev, catalogue);
@@ -813,7 +1011,7 @@ function copyFromEvent_(srcId, ss, parts) {
   const src = rowToEvent_(findEventRow_(srcId).values);
   if (!src.sheetId) return;
   const has = function (k) { return parts ? parts.indexOf(k) >= 0 : k !== 'settings'; };
-  const from = SpreadsheetApp.openById(src.sheetId);
+  const from = openSS_(src.sheetId);
   const all = from.getSheetByName('Listing').getDataRange().getValues();
   const sh1 = String(all[0][LIST_UNITS_COL - 1]) === 'Product' ? -1 : 0; // source not moved yet (older layout)
   const lst = all.slice(1), P = LIST_NAME_COL - 1 + sh1;
@@ -908,7 +1106,7 @@ function parseMoney_(v) {
 function loadCatalogue_() {
   let sheet;
   try {
-    sheet = SpreadsheetApp.openById(String(masterSetting_('CATALOG_SHEET_ID')).trim()).getSheets()[0];
+    sheet = openSS_(String(masterSetting_('CATALOG_SHEET_ID')).trim()).getSheets()[0];
   } catch (e) {
     throw userError_('Could not open the SHN Catalogue. Check CATALOG_SHEET_ID in the master sheet and that this account can view it.', 'catalog');
   }
@@ -972,7 +1170,8 @@ function addFilters_(ss) {
     if (!sh || sh.getFilter()) return;
     const w = f[2] || tableWidth_(sh, 1);
     if (!w) return;
-    try { sh.getRange(1, f[1], Math.max(sh.getMaxRows(), 2), w).createFilter(); } catch (e) { Logger.log('Filter ' + f[0] + ': ' + e); }
+    const target = f[2] ? sh : rawOf_(sh); // a block (catalogue, products) by its app columns; a whole table as it is
+    try { target.getRange(1, f[1], Math.max(sh.getMaxRows(), 2), w).createFilter(); } catch (e) { Logger.log('Filter ' + f[0] + ': ' + e); }
   });
 }
 
@@ -994,22 +1193,38 @@ function listingFormulas_(lst, catRange) {
 /* v1.26, at setup: an event made before gets the Units/Box column in Listing (E, before Product) and in its catalogue (Settings P).
    Inserting the column moves everything after it; Google Sheets moves the formulas, dropdowns and protections with it. */
 function addUnitsColumn_(ss, catalogue) {
-  const lst = ss.getSheetByName('Listing'), set = ss.getSheetByName('Settings');
+  const lst = rawOf_(ss.getSheetByName('Listing')), set = rawOf_(ss.getSheetByName('Settings')); // moving columns: the sheet as it is
   if (!lst || !set) return false;
   if (String(set.getRange(1, CATALOG_COL).getValue()).indexOf('Catalogue') !== 0) return false; // pre-v1.8 layout: left alone
   const head5 = String(lst.getRange(1, LIST_UNITS_COL).getValue());
-  if (head5 !== 'Product') { // already moved (E is Units/Box): just refresh the units in the catalogue copy
+  if (head5 !== 'Product') { // already moved (E is Units/Box): refresh the units, and the dropdowns (v1.27 repair)
     fillCatalogueUnits_(set, catalogue);
+    fixListingDropdowns_(lst, set);
     return false;
   }
   fillCatalogueUnits_(set, catalogue);
   lst.insertColumnBefore(LIST_UNITS_COL);
+  fixListingDropdowns_(lst, set); // the new column copies the Product dropdown next to it: removed
   const C = colLetter_(CATALOG_COL), C2 = colLetter_(CATALOG_COL + 5);
   listingFormulas_(lst, 'Settings!' + C + '2:' + C2);
   lst.getRange(1, LIST_UNITS_COL).setBackground('#a4c2f4');
   lst.getRange(2, LIST_UNITS_COL, MAX_ROWS, 1).setBackground('#c9daf8').setFontColor('#6b6b6b').setFontStyle('italic');
   lst.setColumnWidth(LIST_UNITS_COL, 90);
   return true;
+}
+/* Units/Box (automatic) has no dropdown; Product has the catalogue dropdown */
+function rawColOf_(sh, header, row) {
+  const w = sh.getLastColumn();
+  if (!w) return 0;
+  const h = sh.getRange(row || 1, 1, 1, w).getValues()[0].map(function (x) { return normKey_(headText_(x)); });
+  return h.indexOf(normKey_(header)) + 1;
+}
+function fixListingDropdowns_(lst, set) {
+  const uc = rawColOf_(lst, 'Units/Box') || LIST_UNITS_COL, pc = rawColOf_(lst, 'Product') || LIST_NAME_COL;
+  lst.getRange(2, uc, MAX_ROWS, 1).setDataValidation(null);
+  const C = colLetter_(rawColOf_(set, 'Catalogue: Product') || CATALOG_COL);
+  lst.getRange(2, pc, MAX_ROWS, 1).setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInRange(set.getRange(C + '2:' + C), true).setAllowInvalid(false).build());
 }
 function fillCatalogueUnits_(set, catalogue) {
   set.getRange(1, CATALOG_COL + 5).setValue('Units/Box').setFontWeight('bold').setBackground('#d9ead3');
@@ -1099,7 +1314,7 @@ function buildInventoryTabs_(ss, catalogue) {
 function getInventory_(id, asOf) {
   const ev = rowToEvent_(findEventRow_(id).values);
   if (isDraft_(ev)) throw userError_('Launch the event first: its Google Sheet is created at launch.', 'draft');
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   ['Listing', 'Stock Moves', 'Sales'].forEach(function (t) {
     if (!ss.getSheetByName(t)) throw userError_('This event was created with an older version of the app. Create a new event.', 'old_event');
   });
@@ -1262,7 +1477,7 @@ function accessEnds_(ev, settings) {
 }
 
 function readEventSettings_(sheetId) {
-  const rows = SpreadsheetApp.openById(sheetId).getSheetByName('Settings').getDataRange().getValues();
+  const rows = openSS_(sheetId).getSheetByName('Settings').getDataRange().getValues();
   const out = {};
   rows.slice(1).forEach(function (r) { if (String(r[0]).trim()) out[String(r[0]).trim()] = r[1]; });
   return out;
@@ -1272,7 +1487,7 @@ function getEvent_(id) {
   const found = findEventRow_(id);
   const ev = rowToEvent_(found.values);
   if (isDraft_(ev)) { ev.staff = []; ev.settings = null; ev.defaults = draftDefaults_(); return ev; }
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   const s = readEventSettings_(ev.sheetId);
   ev.staff = readStaff_(ss);
   ev.settings = {
@@ -1494,7 +1709,7 @@ function timeStr_(v) {
 
 function posData_(id, admin) {
   const ev = rowToEvent_(findEventRow_(id).values);
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   const s = readEventSettings_(ev.sheetId);
   const inv = getInventory_(id);
   let pics = {};
@@ -1533,7 +1748,7 @@ function recordSale_(id, sale) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const salesSheet = ss.getSheetByName('Sales');
     const existing = salesSheet.getDataRange().getValues();
     for (let i = 1; i < existing.length; i++) {
@@ -1652,7 +1867,7 @@ function recordReturn_(id, ret) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const sh = ss.getSheetByName('Sales');
     const rows = sh.getDataRange().getValues();
     for (let i = 1; i < rows.length; i++) {
@@ -1801,7 +2016,7 @@ function recordCount_(id, c) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const sh = needTab_(ss, 'Counts');
     // one or more people counted together: "Rami, Maya"
     const staffNames = activeStaffNames_(ss);
@@ -1854,7 +2069,7 @@ function recordCash_(id, c) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const sh = needTab_(ss, 'Cash');
     const t = when_(c.clientTime);
     const stamp = nowStamp_(t);
@@ -1926,7 +2141,7 @@ function dayAction_(id, d) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const sh = needTab_(ss, 'Days');
     const state = dayState_(ss);
     const by = String(d.by || '').trim().slice(0, 80);
@@ -2027,7 +2242,7 @@ function closeDay_(id, ss, state, stamp, by, notes, skipped) {
 function dayStatus_(id) {
   const ev = rowToEvent_(findEventRow_(id).values);
   if (isDraft_(ev)) throw userError_('This event is not launched yet.', 'draft');
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   return { day: dayState_(ss), openShifts: openShifts_(ss) };
 }
 
@@ -2045,7 +2260,7 @@ function recordCustomer_(id, c) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const sh = lateTab_(ss, 'Customers');
     if (!alreadyIn_(sh, cid)) {
       const r = sh.getLastRow() + 1;
@@ -2066,7 +2281,7 @@ function recordRefill_(id, r) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const sh = lateTab_(ss, 'Refills');
     const items = {};
     getInventory_(id).items.forEach(function (it) { items[it.ref] = it; });
@@ -2105,7 +2320,7 @@ function readRefills_(ss) {
 /* Management: mark a refill request done, optionally adding its quantities to Stock Moves. */
 function setRefill_(id, requestId, status, toStock) {
   const ev = rowToEvent_(findEventRow_(id).values);
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   const sh = lateTab_(ss, 'Refills');
   const req = readRefills_(ss).filter(function (x) { return x.id === String(requestId); })[0];
   if (!req) throw userError_('Refill request not found.', 'not_found');
@@ -2139,7 +2354,7 @@ function recordDemo_(id, d) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     const sh = lateTab_(ss, 'Demos');
     if (alreadyIn_(sh, did)) return { id: did };
     const names = {};
@@ -2187,7 +2402,7 @@ function demoTotals_(ss, day) {
 /* Figures for the WhatsApp summary of a business day (the open day, or the given / last closed one). */
 function daySummary_(id, dayNumber) {
   const ev = rowToEvent_(findEventRow_(id).values);
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   const settings = readEventSettings_(ev.sheetId);
   const days = needTab_(ss, 'Days').getDataRange().getValues().slice(1).filter(function (r) { return String(r[0]).trim(); });
   let row = dayNumber ? days.filter(function (r) { return Number(r[0]) === Number(dayNumber); })[0] : days[days.length - 1];
@@ -2242,7 +2457,7 @@ function overview_() {
     return ev.status === 'Open' && ev.sheetId && ev.startDate <= today && today <= ev.endDate;
   }).map(function (ev) {
     try {
-      const ss = SpreadsheetApp.openById(ev.sheetId);
+      const ss = openSS_(ev.sheetId);
       const s = readEventSettings_(ev.sheetId);
       let sales = 0, units = 0;
       const tickets = {};
@@ -2290,7 +2505,7 @@ function cachedJson_(key, seconds, build) {
 /* every barcode of the SHN Catalogue (Barcode (Latest), Barcode 2, 3, 4), by Ref Code */
 function catalogueBarcodes_() {
   return cachedJson_('barcodes', 21600, function () {
-    const sheet = SpreadsheetApp.openById(String(masterSetting_('CATALOG_SHEET_ID')).trim()).getSheets()[0];
+    const sheet = openSS_(String(masterSetting_('CATALOG_SHEET_ID')).trim()).getSheets()[0];
     const values = sheet.getDataRange().getValues();
     const head = values[0].map(normKey_);
     const refIx = head.indexOf(normKey_(CATALOG_COLS.ref));
@@ -2330,7 +2545,7 @@ function catalogueNames_() {
 /* For the management tabs: cash, shifts and pay, counts, days. */
 function eventReport_(id) {
   const ev = rowToEvent_(findEventRow_(id).values);
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   const settings = readEventSettings_(ev.sheetId);
   const staff = readStaff_(ss);
   const byName = {};
@@ -2444,31 +2659,57 @@ function readExpenses_(ss, fx) {
   if (!sh) return [];
   return sh.getDataRange().getValues().slice(1).filter(function (r) { return String(r[2] || r[3]).trim(); }).map(function (r, i) {
     const usd = Number(r[4]) || 0, lbp = Number(r[5]) || 0;
+    const tank = Number(r[8]) || 0, kmTank = Number(r[9]) || 0, km = Number(r[10]) || 0;
     return { id: String(r[0] || ''), row: i + 2, date: dateStr_(r[1]), type: String(r[2] || 'Other'), description: String(r[3] || ''),
-      usd: usd, lbp: lbp, total: round2_(usd + (fx ? lbp / fx : 0)) };
+      usd: usd, lbp: lbp, total: round2_(usd + (fx ? lbp / fx : 0)),
+      transport: tank && kmTank && km ? { tank: tank, kmTank: kmTank, km: km } : null };
   });
 }
 
-function addExpense_(id, e) {
+/* v1.27: a transport entry carries its inputs (tank price, km per tank, km driven); the amount is worked out here */
+function addExpense_(id, e, editId) {
   e = e || {};
   const ev = rowToEvent_(findEventRow_(id).values);
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   const sh = needTab_(ss, 'Expenses');
+  ensureHeaders_(sh, EVENT_TABS.filter(function (t) { return t[0] === 'Expenses'; })[0][1]);
   const fx = Number(readEventSettings_(ev.sheetId)['Exchange Rate (LBP per USD)']) || 0;
-  const usd = round2_(Math.max(0, Number(e.usd) || 0)), lbp = Math.max(0, Math.round(Number(e.lbp) || 0));
+  let usd = round2_(Math.max(0, Number(e.usd) || 0)), lbp = Math.max(0, Math.round(Number(e.lbp) || 0));
+  let type = String(e.type || 'Other').trim().slice(0, 40) || 'Other';
+  let desc = String(e.description || '').slice(0, 200);
+  let tr = ['', '', ''];
+  if (e.transport) {
+    const tank = round2_(Number(e.transport.tank) || 0), kmTank = Number(e.transport.kmTank) || 0, km = Number(e.transport.km) || 0;
+    if (!(tank > 0) || !(kmTank > 0) || !(km > 0)) throw userError_('Fill the tank price, km per tank and km driven.', 'invalid');
+    usd = round2_(km * tank / kmTank); lbp = 0; type = 'Transport';
+    desc = fmtNum_(km) + ' km · $' + fmtNum_(tank) + '/tank · ' + fmtNum_(kmTank) + ' km/tank';
+    tr = [tank, kmTank, km];
+  }
   if (!usd && !lbp) throw userError_('Enter an amount.', 'invalid');
   const date = isIsoDate_(String(e.date || '')) ? String(e.date) : nowStamp_().slice(0, 10);
-  const type = String(e.type || 'Other').trim().slice(0, 40) || 'Other';
-  const xid = 'X' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
-  const r = sh.getLastRow() + 1;
+  let r = 0, xid = '';
+  if (editId) {
+    const rows = sh.getDataRange().getValues();
+    for (let i = 1; i < rows.length; i++) if (String(rows[i][0]) === String(editId)) { r = i + 1; xid = String(editId); break; }
+    if (!r) throw userError_('Expense not found.', 'not_found');
+  } else {
+    xid = 'X' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
+    r = sh.getLastRow() + 1;
+  }
   sh.getRange(r, 1, 1, 2).setNumberFormat('@');
-  sh.getRange(r, 1, 1, 8).setValues([[xid, date, type, String(e.description || '').slice(0, 200), usd, lbp, round2_(usd + (fx ? lbp / fx : 0)), nowStamp_()]]);
+  sh.getRange(r, 1, 1, 11).setValues([[xid, date, type, desc, usd, lbp, round2_(usd + (fx ? lbp / fx : 0)), nowStamp_()].concat(tr)]);
   return { id: xid, date: date, type: type, usd: usd, lbp: lbp };
+}
+
+function fmtNum_(n) {
+  const x = Math.round(Number(n) * 100) / 100;
+  const p = String(x).split('.');
+  return p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (p[1] ? '.' + p[1] : '');
 }
 
 function deleteExpense_(id, xid) {
   const ev = rowToEvent_(findEventRow_(id).values);
-  const sh = needTab_(SpreadsheetApp.openById(ev.sheetId), 'Expenses');
+  const sh = needTab_(openSS_(ev.sheetId), 'Expenses');
   const rows = sh.getDataRange().getValues();
   for (let i = rows.length - 1; i >= 1; i--) {
     if (String(rows[i][0]) === String(xid)) { sh.deleteRow(i + 1); return true; }
@@ -2485,7 +2726,7 @@ function fmtTrackerDate_(iso) {
 /* The P&L (and dashboard figures). With writeSheet, also rewrites the P&L and Sales Tracker tabs. */
 function pnl_(id, writeSheet) {
   const ev = rowToEvent_(findEventRow_(id).values);
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   const settings = readEventSettings_(ev.sheetId);
   const fx = Number(settings['Exchange Rate (LBP per USD)']) || 0;
   const cogsPct = Number(settings['COGS %']) || 0;
@@ -2670,7 +2911,7 @@ function clock_(id, name, direction, clientTime, note) {
   lock.waitLock(30000);
   try {
     const ev = openEventForWrite_(id);
-    const ss = SpreadsheetApp.openById(ev.sheetId);
+    const ss = openSS_(ev.sheetId);
     name = String(name || '').trim();
     if (activeStaffNames_(ss).indexOf(name) < 0) throw userError_('This name is not in the staff list.', 'invalid');
     const sh = ss.getSheetByName('Shifts');
@@ -2723,7 +2964,7 @@ function voidSale_(id, saleId, reason) {
   reason = String(reason || '').trim();
   if (!reason) throw userError_('Give a reason for the void.', 'invalid');
   const ev = rowToEvent_(findEventRow_(id).values);
-  const sh = SpreadsheetApp.openById(ev.sheetId).getSheetByName('Sales');
+  const sh = openSS_(ev.sheetId).getSheetByName('Sales');
   const rows = sh.getDataRange().getValues();
   let found = false;
   for (let i = 1; i < rows.length; i++) {
@@ -2735,6 +2976,92 @@ function voidSale_(id, saleId, reason) {
   }
   if (!found) throw userError_('Sale not found.', 'not_found');
   return saleSummaries_(rows.filter(function (r, j) { return j === 0 || String(r[0]) === String(saleId); }), 1)[0];
+}
+
+/* v1.27: games in the SHN Catalogue that still miss something the portal needs.
+   Lines excluded on purpose (EVENT_EXCLUDED_PRODUCT_LINES) are skipped, except a blank line: that game is hidden, so it is listed. */
+function catalogueIssues_() {
+  return cachedJson_('catissues', 1800, function () {
+    const values = openSS_(String(masterSetting_('CATALOG_SHEET_ID')).trim()).getSheets()[0].getDataRange().getValues();
+    const head = values[0].map(normKey_);
+    const ix = {};
+    Object.keys(CATALOG_COLS).forEach(function (k) { ix[k] = head.indexOf(normKey_(CATALOG_COLS[k])); });
+    const bcCols = [];
+    head.forEach(function (h, i) { if (/^barcode/.test(h)) bcCols.push(i); });
+    const excluded = {};
+    String(masterSetting_('EVENT_EXCLUDED_PRODUCT_LINES') || '').split(',').forEach(function (x) { const k = normKey_(x); if (k && k !== '(blank)') excluded[k] = true; });
+    let pics = {};
+    try { pics = pictures_(); } catch (e) { pics = {}; }
+    const havePics = Object.keys(pics).length > 0;
+    const out = [];
+    values.slice(1).forEach(function (r, i) {
+      const name = String(r[ix.name] || '').replace(/\s+/g, ' ').trim();
+      const ref = String(r[ix.ref] || '').trim();
+      if (!name && !ref) return;
+      const line = ix.line >= 0 ? String(r[ix.line] || '').trim() : '';
+      if (line && excluded[normKey_(line)]) return;
+      const miss = [];
+      if (!name) miss.push('name');
+      if (!ref) miss.push('Ref Code');
+      if (!(parseMoney_(r[ix.price]) > 0)) miss.push('price');
+      if (!bcCols.some(function (c) { const v = String(r[c] || '').replace(/\s+/g, ''); return v && v !== '0'; })) miss.push('barcode');
+      if (ix.units >= 0 && !(Number(r[ix.units]) > 0)) miss.push('Unit / Case');
+      if (!line) miss.push('Product Line (hidden until filled)');
+      if (havePics && ref && !pics[ref]) miss.push('website picture');
+      if (miss.length) out.push({ name: name || '(no name)', ref: ref, row: i + 2, missing: miss });
+    });
+    return out;
+  });
+}
+
+/* v1.27: pull games added to the SHN Catalogue into an event (Settings K-P) or a promoters project (Catalogue tab).
+   Games already there keep their locked price; barcodes and pictures are read fresh. */
+function refreshCatalogue_(kind, id) {
+  const cache = CacheService.getScriptCache();
+  ['barcodes_n', 'catnames_n', 'pics_n', 'catissues_n', 'pstatic_' + id + '_n', 'projrow_' + id + '_n'].forEach(function (k) { cache.remove(k); });
+  const catalogue = loadCatalogue_();
+  let sh, col, width, last;
+  if (kind === 'project') {
+    const p = rowToProject_(findProjectRow_(id).values);
+    sh = openSS_(p.sheetId).getSheetByName('Catalogue'); col = 1; width = 5;
+  } else {
+    const ev = rowToEvent_(findEventRow_(id).values);
+    sh = openSS_(ev.sheetId).getSheetByName('Settings'); col = CATALOG_COL; width = 6;
+  }
+  if (!sh) throw userError_('This sheet has no catalogue tab. Run setup from the Apps Script editor once.', 'old_event');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    last = Math.max(1, sh.getLastRow());
+    const have = last > 1 ? sh.getRange(2, col, last - 1, width).getValues() : [];
+    const refs = {}, names = {};
+    let end = 1;
+    have.forEach(function (r, i) {
+      if (String(r[0]).trim() || String(r[1]).trim()) end = i + 2;
+      if (String(r[1]).trim()) refs[String(r[1]).trim()] = true;
+      if (String(r[0]).trim()) names[catKey_(r[0])] = true;
+    });
+    // blanks filled (Units/Box, category, family) on games already there; prices left as they are
+    const byRef = {};
+    catalogue.forEach(function (r) { byRef[String(r[1]).trim()] = r; });
+    let filled = 0;
+    const fixed = have.slice(0, end - 1).map(function (r) {
+      const c = byRef[String(r[1]).trim()];
+      if (!c) return r;
+      return r.map(function (x, j) { if (j >= 3 && (x === '' || x == null) && c[j] !== '' && c[j] != null) { filled++; return c[j]; } return x; });
+    });
+    if (filled) sh.getRange(2, col, fixed.length, width).setValues(fixed);
+    const add = catalogue.filter(function (r) { return !refs[String(r[1]).trim()] && !names[catKey_(r[0])]; })
+      .map(function (r) { return r.slice(0, width).concat(['', '', '', '', '', '']).slice(0, width); });
+    if (add.length) {
+      sh.getRange(end + 1, col + 1, add.length, 1).setNumberFormat('@');
+      sh.getRange(end + 1, col, add.length, width).setValues(add);
+      sh.getRange(end + 1, col + 2, add.length, 1).setNumberFormat('$#,##0.00');
+    }
+    return { added: add.map(function (r) { return r[0]; }), filled: filled };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* Run once from the editor after updating, so Google asks for the new "connect to the website" permission. */
@@ -2990,7 +3317,7 @@ function createProject_(name, copyFrom, copy) {
     let folder;
     try { folder = DriveApp.getFolderById(folderId); } catch (e) { throw userError_('Could not open the promoters folder. Check PROJECTS_FOLDER_ID in the master Settings.', 'folder'); }
     const catalogue = loadCatalogue_();
-    const ss = SpreadsheetApp.create(projectSheetName_(nowStamp_().slice(0, 10), name));
+    const ss = createSS_(projectSheetName_(nowStamp_().slice(0, 10), name));
     DriveApp.getFileById(ss.getId()).moveTo(folder);
     let skipped = [];
     try {
@@ -3062,7 +3389,7 @@ function openProject_(id, forWrite) {
   const p = cachedJson_('projrow_' + id, 600, function () { return rowToProject_(findProjectRow_(id).values); });
   if (forWrite && p.status === 'Closed') throw userError_('This project is closed.', 'closed');
   let ss = null;
-  return { project: p, get ss() { return ss || (ss = SpreadsheetApp.openById(p.sheetId)); } };
+  return { project: p, get ss() { return ss || (ss = openSS_(p.sheetId)); } };
 }
 
 function cacheDrop_(key) { CacheService.getScriptCache().remove(key + '_n'); }
@@ -3088,7 +3415,8 @@ function dropProjectCache_(id) { cacheDrop_('promos_' + id); cacheDrop_('pstatic
 function readPromoters_(ss) {
   const sh = ss.getSheetByName('Promoters');
   let values = sh.getDataRange().getValues();
-  if (String(values[0][1]).trim() === 'Name' && String(values[0][2]).trim() === 'Code') { // v1.12-v1.15 layout: Name before Code
+  const h3 = rawOf_(sh).getRange(1, 1, 1, 3).getValues()[0];
+  if (String(h3[1]).trim() === 'Name' && String(h3[2]).trim() === 'Code') { // v1.12-v1.15 layout: Name before Code (put back in order)
     migratePromoterCols_(ss);
     values = sh.getDataRange().getValues();
   }
@@ -3616,6 +3944,7 @@ function protectHead_(range, why) {
 }
 /* columns of a table: up to its last header in row `row` */
 function tableWidth_(sh, row) {
+  sh = rawOf_(sh); // the sheet as it is (actual columns)
   const w = sh.getLastColumn();
   if (!w) return 0;
   const h = sh.getRange(row || 1, 1, 1, w).getValues()[0];
@@ -3624,6 +3953,7 @@ function tableWidth_(sh, row) {
 }
 /* the header row locked, the rows below warned (optional) */
 function protectTable_(sh, rowsWhy) {
+  sh = rawOf_(sh);
   const w = tableWidth_(sh, 1);
   if (!w) return;
   protectHead_(sh.getRange(1, 1, 1, w));
@@ -3763,7 +4093,7 @@ function protectProject_(ss) {
 
 /* v1.12 sheets had Name in B and Code in C: swap them so the app-made columns come first */
 function migratePromoterCols_(ss) {
-  const sh = ss.getSheetByName('Promoters');
+  const sh = rawOf_(ss.getSheetByName('Promoters')); // swapping columns: the sheet as it is
   const n = Math.max(1, sh.getLastRow());
   const b = sh.getRange(1, 2, n, 1).getValues(), c = sh.getRange(1, 3, n, 1).getValues();
   sh.getRange(1, 2, n, 1).setNumberFormat('@').setValues(c.map(function (r) { return [String(r[0])]; }));
@@ -3833,7 +4163,7 @@ const ACTIVE_NOTE_STAFF = 'Active: empty or Y = active. N switches the person of
 
 function writeEventDocs_(ev, only) {
   if (!ev.sheetId) return;
-  const ss = SpreadsheetApp.openById(ev.sheetId);
+  const ss = openSS_(ev.sheetId);
   if (!only) { const st = ss.getSheetByName('Settings'); if (st) st.getRange(1, STAFF_COL + 4).setNote(ACTIVE_NOTE_STAFF); }
   if (only !== 'breakeven') writeDocTab_(ss, 'Info', 0, infoRows_(ev));
   if (only !== 'info') writeDocTab_(ss, 'Break-even', 1, breakevenRows_(ev));
@@ -3912,7 +4242,7 @@ function breakevenRows_(ev) {
 /* new project from an earlier one: same games (Products) and stores (Locations, with logos). No promoters, no results. */
 function copyProjectSetup_(srcId, ss, catalogue, what) {
   what = what || { games: true, stores: true, storeExtras: true, listings: true, promoters: false };
-  const src = SpreadsheetApp.openById(rowToProject_(findProjectRow_(srcId).values).sheetId);
+  const src = openSS_(rowToProject_(findProjectRow_(srcId).values).sheetId);
   // matched to the SHN Catalogue ignoring capitals and punctuation ("EXIT: ..." = "Exit: ...", "Spy Labs - X" = "Spy Labs: X"),
   // and written with the catalogue's own spelling; a game that matches nothing is listed instead
   const key = catKey_;
@@ -3947,15 +4277,15 @@ function copyProjectSetup_(srcId, ss, catalogue, what) {
   const sl = src.getSheetByName('Accounts Listings'), dl = ss.getSheetByName('Accounts Listings');
   if (what.listings && sl && dl) {
     const v = sl.getDataRange().getValues();
-    for (let k = 0; k < LISTING_PAIRS; k++) {
-      const c = 2 * k;
-      const acc = v[0] && String(v[0][c] || '').trim();
-      if (!acc) continue;
-      dl.getRange(1, c + 1).setValue(acc);
+    const dest = listingPairs_(dl.getDataRange().getValues());
+    listingPairs_(v).filter(function (pr) { return pr.account; }).forEach(function (pr, k) {
+      const to = dest[k];
+      if (!to) return; // more accounts than the new tab has pairs: copy pairs in the sheet
+      dl.getRange(1, to.game + 1).setValue(pr.account);
       const games = [];
-      v.slice(2).forEach(function (r) { const hit = inCat[key(r[c])]; if (String(r[c] || '').trim() && hit && seen[hit]) games.push([hit]); });
-      if (games.length) dl.getRange(3, c + 1, games.length, 1).setValues(games);
-    }
+      v.slice(2).forEach(function (r) { const c = pr.game; const hit = inCat[key(r[c])]; if (String(r[c] || '').trim() && hit && seen[hit]) games.push([hit]); });
+      if (games.length) dl.getRange(3, to.game + 1, games.length, 1).setValues(games);
+    });
   }
   return skipped;
 }
@@ -4044,7 +4374,7 @@ function requestApproval_(eventId, a) {
   const rid = idCheck_(a.id, 'approval request');
   const kind = a.kind === 'Return' ? 'Return' : a.kind === 'Skip closing' ? 'Skip closing' : 'Discount';
   const ev = rowToEvent_(findEventRow_(eventId).values);
-  const day = dayState_(SpreadsheetApp.openById(ev.sheetId));
+  const day = dayState_(openSS_(ev.sheetId));
   const sh = approvalsSheet_();
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -4076,7 +4406,7 @@ function expireApprovals_(list) {
   list.forEach(function (x) {
     if (x.status !== 'Pending') return;
     if (!(x.eventId in dayOf)) {
-      try { const ev = rowToEvent_(findEventRow_(x.eventId).values); const st = dayState_(SpreadsheetApp.openById(ev.sheetId)); dayOf[x.eventId] = st.open ? String(st.number) : 'closed'; }
+      try { const ev = rowToEvent_(findEventRow_(x.eventId).values); const st = dayState_(openSS_(ev.sheetId)); dayOf[x.eventId] = st.open ? String(st.number) : 'closed'; }
       catch (e) { dayOf[x.eventId] = 'closed'; }
     }
     if (dayOf[x.eventId] !== x.day) { x.status = 'Expired'; sh.getRange(x.row, 10).setValue('Expired'); }
@@ -4113,7 +4443,7 @@ function decideApproval_(id, decision) {
     // a copy in the event's own sheet
     try {
       const ev = rowToEvent_(findEventRow_(x.eventId).values);
-      const es = SpreadsheetApp.openById(ev.sheetId);
+      const es = openSS_(ev.sheetId);
       const t = lateTab_(es, 'Approvals');
       t.appendRow([x.id, x.at, x.kind, x.reason, x.amount, x.by, decision, 'Manager (portal)', stamp, x.day]);
     } catch (e) { console.error(e); }
@@ -4174,6 +4504,19 @@ function columnLetter_(n) {
 }
 
 /* { accountKey: [ref, ...] } */
+/* v1.27: the account pairs found by their headers (row 2 "Game", then "Ref (auto)"): pairs copied anywhere still count */
+function listingPairs_(v) {
+  const head = (v[1] || []).map(function (h) { return normKey_(h); });
+  const out = [];
+  head.forEach(function (h, c) {
+    if (h !== 'game') return;
+    let ref = -1;
+    for (let j = c + 1; j < Math.min(head.length, c + 3); j++) if (head[j] === 'ref (auto)') { ref = j; break; }
+    out.push({ game: c, ref: ref, account: String((v[0] || [])[c] || '').trim() });
+  });
+  return out;
+}
+
 function readListings_(ss, products) {
   const sh = ss.getSheetByName('Accounts Listings');
   const out = {};
@@ -4182,19 +4525,19 @@ function readListings_(ss, products) {
   if (!v.length) return out;
   const byName = {};
   (products || []).forEach(function (p) { byName[catKey_(p.name)] = p.ref; });
-  for (let c = 0; c < v[0].length; c += 2) {
-    const acc = String(v[0][c] || '').trim();
-    if (!acc) continue;
+  listingPairs_(v).forEach(function (pr) {
+    const acc = pr.account, c = pr.game;
+    if (!acc) return;
     const refs = [];
     v.slice(2).forEach(function (r) {
       const name = String(r[c] || '').trim();
       if (!name) return;
-      const ref = String(r[c + 1] || '').trim() || byName[catKey_(name)] || '';
+      const ref = (pr.ref >= 0 ? String(r[pr.ref] || '').trim() : '') || byName[catKey_(name)] || '';
       if (ref && refs.indexOf(ref) < 0) refs.push(ref);
     });
     const k = catKey_(acc);
     out[k] = (out[k] || []).concat(refs.filter(function (x) { return (out[k] || []).indexOf(x) < 0; }));
-  }
+  });
   return out;
 }
 
@@ -4206,13 +4549,12 @@ function listingIssues_(ss) {
   readProducts_(ss).forEach(function (p) { prods[catKey_(p.name)] = 1; });
   const v = sh.getDataRange().getValues(), out = [];
   if (!v.length) return out;
-  for (let c = 0; c < v[0].length; c += 2) {
-    const acc = String(v[0][c] || '').trim();
+  listingPairs_(v).forEach(function (pr) {
     v.slice(2).forEach(function (r, i) {
-      const name = String(r[c] || '').trim();
-      if (name && !prods[catKey_(name)]) out.push({ account: acc || '(no account)', name: name, row: i + 3 });
+      const name = String(r[pr.game] || '').trim();
+      if (name && !prods[catKey_(name)]) out.push({ account: pr.account || '(no account)', name: name, row: i + 3 });
     });
-  }
+  });
   return out;
 }
 

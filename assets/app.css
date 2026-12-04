@@ -994,3 +994,17 @@ body.pin-lock .login-wrap { min-height: 0; height: calc(100dvh - 120px); }
 .pop-menu button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; background: none; border: 0; border-radius: 10px; padding: 10px 12px; cursor: pointer; font: inherit; color: inherit; }
 .pop-menu button:hover, .pop-menu button:focus-visible { background: #f5f1ea; }
 .pop-menu span { font-size: 13px; color: var(--muted, #6b6b6b); }
+
+/* v1.27 transport calculator */
+.tr-card { margin: 12px 0; }
+.tr-row { display: grid; grid-template-columns: repeat(3, minmax(110px, 1fr)) 100px 150px; gap: 10px; align-items: end; padding: 8px 0; border-bottom: 1px solid var(--line, #e6e8ee); }
+.tr-row .field { margin: 0; }
+.tr-total { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; }
+.tr-act { display: flex; gap: 8px; align-items: center; padding-bottom: 4px; }
+#trPlus { margin-top: 10px; }
+@media (max-width: 640px) { .tr-row { grid-template-columns: 1fr 1fr 1fr; } .tr-total, .tr-act { grid-column: span 3; flex-direction: row; justify-content: space-between; align-items: center; } }
+.set-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 640px) { .set-head .set-btns { align-self: flex-end; } }
+.cat-issues { margin: 0 0 14px; }
+.cat-issues summary { cursor: pointer; }
+.cat-issues .table-wrap { margin-top: 10px; max-height: 320px; overflow: auto; }
