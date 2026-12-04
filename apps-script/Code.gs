@@ -155,7 +155,17 @@ function setup() {
   Object.keys(MASTER_TABS).forEach(function (t) { const sh = master.getSheetByName(t); if (sh && t !== 'Settings') formatAmounts_(sh); });
   formatSettingValues_(master.getSheetByName('Settings'));
   try { fillProductList_(loadCatalogue_()); } catch (e) { Logger.log('Default product list: ' + e); }
+  // v1.27: each project / event sheet is updated once per version, and setup stops before Google's 6-minute limit.
+  // If it runs out of time it carries on by itself a minute later (or run setup again).
+  const started = Date.now(), BUDGET = 3.5 * 60 * 1000;
+  const doneKey = function (id) { return 'setup_' + id; };
+  const isDone = function (id) { return props.getProperty(doneKey(id)) === APP_VERSION; };
+  const markDone = function (id) { props.setProperty(doneKey(id), APP_VERSION); };
+  let left = 0, done = 0;
+  const timeUp = function () { return Date.now() - started > BUDGET; };
   listProjects_().forEach(function (p) {
+    if (!p.sheetId || isDone(p.sheetId)) return;
+    if (timeUp()) { left++; return; }
     try {
       const pss = openSS_(p.sheetId);
       readPromoters_(pss); ensureListingsTab_(pss); protectProject_(pss);
@@ -164,13 +174,22 @@ function setup() {
       const want = projectSheetName_(p.createdDate || nowStamp_().slice(0, 10), p.name);
       if (pss.getName() !== want) pss.rename(want);
     } catch (e) { Logger.log('Could not protect project ' + p.name + ': ' + e); }
+    markDone(p.sheetId); done++;
   });
   // lock the protected ranges of every event sheet already made, and add its Info and Break-even tabs
   listEvents_().forEach(function (ev) {
-    if (!ev.sheetId) return;
+    if (!ev.sheetId || isDone(ev.sheetId)) return;
+    if (timeUp()) { left++; return; }
     try { const ess = openSS_(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
+    markDone(ev.sheetId); done++;
   });
+  setupContinue_(left > 0);
+  if (left) {
+    Logger.log('Updated ' + done + ' sheets. ' + left + ' left: setup carries on by itself in about a minute (or press Run again).');
+    return 'Not finished: ' + left + ' sheets left';
+  }
+  Logger.log('All event and project sheets are up to date (' + done + ' updated in this run).');
 
   if (!props.getProperty('TOKEN_SECRET')) {
     props.setProperty('TOKEN_SECRET', Utilities.getUuid() + Utilities.getUuid());
@@ -178,6 +197,21 @@ function setup() {
   Logger.log('Setup done. Master sheet: ' + master.getUrl());
   Logger.log('Events folder: ' + folder.getUrl());
   return master.getUrl();
+}
+
+/* Run this instead of setup to go over every sheet again (setup only updates each sheet once per version) */
+function setupAgain() {
+  const props = PropertiesService.getScriptProperties();
+  Object.keys(props.getProperties()).forEach(function (k) { if (k.indexOf('setup_') === 0) props.deleteProperty(k); });
+  return setup();
+}
+
+/* a one-off timer that runs setup again when a run stopped before the end; removed once everything is done */
+function setupContinue_(again) {
+  try {
+    ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'setup') ScriptApp.deleteTrigger(t); });
+    if (again) ScriptApp.newTrigger('setup').timeBased().after(60 * 1000).create();
+  } catch (e) { Logger.log('Could not plan the next run: ' + e + '. Press Run again.'); }
 }
 
 function ensureMasterTabs_(ss) {
