@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.27.0';
+const APP_VERSION = '1.28.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -385,6 +385,7 @@ function route_(req) {
     case 'saveSettings': requireAdmin_(req); return { event: saveEventSettings_(req.id, req.settings || {}, req.staff) };
     case 'saveBreakeven': requireAdmin_(req); return { event: saveBreakeven_(req.id, req.breakeven) };
     case 'saveLearnings': requireAdmin_(req); return { learnings: saveLearnings_(req.id, req.learnings) };
+    case 'promoterDay': requireAdmin_(req); return { day: promoterDay_(req.id, req.promoterId, req.date) };
     case 'refreshCatalogue': requireAdmin_(req); return refreshCatalogue_(req.kind, req.id);
     case 'catalogueIssues': requireAdmin_(req); return { issues: catalogueIssues_() };
     case 'catalogueNames': requireAdmin_(req); return { names: catalogueNames_() };
@@ -3024,14 +3025,16 @@ function catalogueIssues_() {
     head.forEach(function (h, i) { if (/^barcode/.test(h)) bcCols.push(i); });
     const excluded = {};
     String(masterSetting_('EVENT_EXCLUDED_PRODUCT_LINES') || '').split(',').forEach(function (x) { const k = normKey_(x); if (k && k !== '(blank)') excluded[k] = true; });
-    let pics = {};
-    try { pics = pictures_(); } catch (e) { pics = {}; }
-    const havePics = Object.keys(pics).length > 0;
+    // v1.28: only games new since the first check, or in use (an event not closed, or a project's Products)
+    const known = knownRefs_(values.slice(1).map(function (r) { return String(r[ix.ref] || '').trim(); }).filter(Boolean));
+    const inUse = gamesInUse_();
     const out = [];
     values.slice(1).forEach(function (r, i) {
       const name = String(r[ix.name] || '').replace(/\s+/g, ' ').trim();
       const ref = String(r[ix.ref] || '').trim();
       if (!name && !ref) return;
+      const isNew = !ref || !known[ref];
+      if (!isNew && !inUse.refs[ref] && !inUse.names[catKey_(name)]) return;
       const line = ix.line >= 0 ? String(r[ix.line] || '').trim() : '';
       if (line && excluded[normKey_(line)]) return;
       const miss = [];
@@ -3041,11 +3044,54 @@ function catalogueIssues_() {
       if (!bcCols.some(function (c) { const v = String(r[c] || '').replace(/\s+/g, ''); return v && v !== '0'; })) miss.push('barcode');
       if (ix.units >= 0 && !(Number(r[ix.units]) > 0)) miss.push('Unit / Case');
       if (!line) miss.push('Product Line (hidden until filled)');
-      if (havePics && ref && !pics[ref]) miss.push('website picture');
-      if (miss.length) out.push({ name: name || '(no name)', ref: ref, row: i + 2, missing: miss });
+      if (miss.length) out.push({ name: name || '(no name)', ref: ref, row: i + 2, missing: miss, isNew: isNew });
     });
     return out;
   });
+}
+
+/* the Ref Codes in the SHN Catalogue at the first check (saved in script properties, in parts); later ones count as new */
+function knownRefs_(current) {
+  const props = PropertiesService.getScriptProperties();
+  let n = Number(props.getProperty('catknown_n') || 0);
+  const out = {};
+  if (!n) {
+    const parts = [];
+    let cur = '';
+    current.forEach(function (r) { if ((cur + ',' + r).length > 8000) { parts.push(cur); cur = ''; } cur += (cur ? ',' : '') + r; });
+    if (cur) parts.push(cur);
+    parts.forEach(function (x, i) { props.setProperty('catknown_' + i, x); });
+    props.setProperty('catknown_n', String(parts.length || 1));
+    current.forEach(function (r) { out[r] = true; });
+    return out;
+  }
+  for (let i = 0; i < n; i++) String(props.getProperty('catknown_' + i) || '').split(',').forEach(function (r) { if (r) out[r] = true; });
+  return out;
+}
+
+/* games in an event that isn't closed (its Listing) or in a promoters project that isn't closed (its Products) */
+function gamesInUse_() {
+  const refs = {}, names = {};
+  listEvents_().forEach(function (ev) {
+    if (ev.status === 'Closed' || !ev.sheetId) return;
+    try {
+      const sh = openSS_(ev.sheetId).getSheetByName('Listing');
+      if (!sh || sh.getLastRow() < 2) return;
+      sh.getRange(2, LIST_NAME_COL, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { const k = catKey_(r[0]); if (k) names[k] = true; });
+    } catch (e) { Logger.log('Games in use, ' + ev.name + ': ' + e); }
+  });
+  listProjects_().forEach(function (p) {
+    if (p.status === 'Closed' || !p.sheetId) return;
+    try {
+      const sh = openSS_(p.sheetId).getSheetByName('Products');
+      if (!sh || sh.getLastRow() < 2) return;
+      sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) {
+        const k = catKey_(r[0]); if (k) names[k] = true;
+        const ref = String(r[1] || '').trim(); if (ref) refs[ref] = true;
+      });
+    } catch (e) { Logger.log('Games in use, ' + p.name + ': ' + e); }
+  });
+  return { refs: refs, names: names };
 }
 
 /* v1.27: pull games added to the SHN Catalogue into an event (Settings K-P) or a promoters project (Catalogue tab).
@@ -3918,6 +3964,61 @@ function projectReport_(id) {
   };
 }
 
+/* v1.28: one promoter's day: shifts (stores, in, out), time per store, what they sold and where, last activity */
+function promoterDay_(id, promoterId, date) {
+  const o = openProject_(id, false);
+  const ss = o.ss;
+  const p = readPromoters_(ss).filter(function (x) { return x.id === String(promoterId); })[0];
+  if (!p) throw userError_('Promoter not found.', 'not_found');
+  date = isIsoDate_(String(date || '')) ? String(date) : nowStamp_().slice(0, 10);
+  const days = {}, games = {}, stores = {};
+  let last = '', units = 0, activated = 0, amount = 0, commission = 0;
+  const seen = function (t) { t = String(t || '').slice(0, 16); if (t && t.slice(0, 10) === date && t > last) last = t; };
+  const shifts = readShifts_(ss).filter(function (x) {
+    if (x.promoterId !== p.id) return false;
+    if (x.date) days[x.date] = 1;
+    return x.date === date;
+  }).map(function (x) {
+    seen(x.clockIn); seen(x.clockOut);
+    return { clockIn: x.clockIn.slice(11), clockOut: x.clockOut.slice(11), open: !x.clockOut, hours: x.hours, stores: x.stores, note: x.note };
+  });
+  const segs = [];
+  const ts = ss.getSheetByName('Store Time');
+  if (ts) ts.getDataRange().getValues().slice(1).forEach(function (r) {
+    if (String(r[1]).trim().toLowerCase() !== p.name.toLowerCase() || dateStr_(r[2]) !== date) return;
+    const from = shiftStamp_(r[4], date), to = shiftStamp_(r[5], date);
+    seen(to);
+    segs.push({ store: String(r[3]), from: from.slice(11), to: to.slice(11), hours: Number(r[6]) || 0 });
+  });
+  ss.getSheetByName('Results').getDataRange().getValues().slice(1).forEach(function (r) {
+    if (String(r[1]) !== p.id) return;
+    const d = dateStr_(r[0]);
+    const n = Number(r[7]) || 0;
+    if (d && n) days[d] = 1;
+    if (d !== date || !n) return;
+    seen(r[9] instanceof Date ? Utilities.formatDate(r[9], tz_(), 'yyyy-MM-dd HH:mm') : r[9]);
+    const st = stores[String(r[3])] = stores[String(r[3])] || { store: String(r[4]), units: 0, activated: 0 };
+    if (String(r[5]) === ACTIVATED_REF) { activated += n; st.activated += n; return; }
+    const price = Number(r[8]) || 0;
+    units += n; st.units += n; amount += n * price;
+    commission += n * ((p.threshold == null ? p.commissionUnder : (price >= p.threshold ? p.commissionOver : p.commissionUnder)) || 0);
+    const g = games[String(r[5])] = games[String(r[5])] || { name: String(r[6]), units: 0, amount: 0 };
+    g.units += n; g.amount = round2_(g.amount + n * price);
+  });
+  const hours = round2_(shifts.reduce(function (a, x) { return a + (x.hours || 0); }, 0));
+  return {
+    project: o.project.name, date: date, today: nowStamp_().slice(0, 10),
+    promoter: { id: p.id, name: p.name, active: p.active },
+    onShift: shifts.some(function (x) { return x.open; }),
+    lastActivity: last ? last.slice(11) : '',
+    shifts: shifts, storeTime: segs,
+    stores: Object.keys(stores).map(function (k) { return stores[k]; }).sort(function (a, b) { return b.units - a.units; }),
+    games: Object.keys(games).map(function (k) { return games[k]; }).sort(function (a, b) { return b.units - a.units || (a.name < b.name ? -1 : 1); }),
+    totals: { units: units, activated: activated, amount: round2_(amount), hours: hours, commission: round2_(commission) },
+    days: Object.keys(days).sort()
+  };
+}
+
 /* payslip of one promoter: a row per day worked (first in, last out, hours, hourly cost, games sold, commission, total) */
 function payslip_(id, promoterId, from, to) {
   const o = openProject_(id, false);
@@ -4163,6 +4264,20 @@ function colourProject_(ss) {
   if (loc) loc.getRange(1, 1).setNote('Location ID (shaded) is filled by the app. Type from Store onwards.');
 }
 
+/* v1.28: the logos folder is remembered by its ID, so it can be renamed or moved; found by name (or made) only the first time */
+function logosFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('LOGOS_FOLDER_ID');
+  if (id) {
+    try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) { /* deleted or no access: find or make it again */ }
+  }
+  const parent = DriveApp.getFolderById(String(masterSetting_('PROJECTS_FOLDER_ID') || '').trim());
+  const it = parent.getFoldersByName('Logos');
+  const folder = it.hasNext() ? it.next() : parent.createFolder('Logos');
+  props.setProperty('LOGOS_FOLDER_ID', folder.getId());
+  return folder;
+}
+
 /* store logo: saved in a Logos folder inside the promoters folder, viewable by link, set on every branch of the same store */
 function uploadLogo_(id, locationId, image) {
   const o = openProject_(id, false);
@@ -4172,9 +4287,7 @@ function uploadLogo_(id, locationId, image) {
   const locs = readLocations_(o.ss);
   const l = locs.filter(function (x) { return x.id === String(locationId); })[0];
   if (!l) throw userError_('Store not found.', 'not_found');
-  const parent = DriveApp.getFolderById(String(masterSetting_('PROJECTS_FOLDER_ID') || '').trim());
-  const it = parent.getFoldersByName('Logos');
-  const folder = it.hasNext() ? it.next() : parent.createFolder('Logos');
+  const folder = logosFolder_();
   const ext = m[2] === 'jpeg' ? 'jpg' : m[2];
   const file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(m[3]), m[1], l.store.replace(/[^\w .-]/g, '').trim() + '.' + ext));
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);

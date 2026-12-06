@@ -187,6 +187,7 @@
       }).catch(function (e) { S.toast(e.message, true); });
     };
     var el = document.getElementById('ptab');
+    if (tab !== 'day' && tab !== 'results') st.pday = null;
     if (tab === 'stores') return tabStores(el, p);
     if (tab === 'games') return tabGames(el, p);
     if (tab === 'day' || tab === 'results') return tabDay(el, p);
@@ -401,6 +402,7 @@
 
   /* today at a glance, sized for a phone: promoter, in/out, people activated, games sold */
   function tabDay(el, p) {
+    if (st.pday && st.pday.project === p.id) return promoterDay(el, p);
     var list = (p.promoters || []).filter(function (x) { return x.active || x.workedToday || x.unitsToday || x.activatedToday; })
       .sort(function (a, b) {
         var ra = a.onShift ? 0 : (a.workedToday ? 1 : 2), rb = b.onShift ? 0 : (b.workedToday ? 1 : 2);
@@ -414,14 +416,148 @@
       (list.length ? '<div class="card ds-card"><table class="ds"><thead><tr><th>Promoter</th><th>Status</th><th class="num">People activated</th><th class="num">Games sold</th></tr></thead><tbody>' +
         list.map(function (x) {
           var since = x.onShift ? String(x.onShift.since).slice(11, 16) : '';
-          return '<tr><td><b>' + S.esc(x.name) + '</b>' + (since ? '<div class="small muted">since ' + S.esc(since) + '</div>' : '') + '</td>' +
+          return '<tr><td><button class="link-btn ds-name" data-pd="' + S.esc(x.id) + '">' + S.esc(x.name) + '</button>' + (since ? '<div class="small muted">since ' + S.esc(since) + '</div>' : '') + '</td>' +
             '<td>' + (x.onShift ? '<span class="ds-st in">● In</span>' : '<span class="ds-st out">● Out</span>') + '</td>' +
-            '<td class="num">' + S.num(x.activatedToday || 0) + '</td><td class="num">' + S.num(x.unitsToday || 0) + '</td></tr>';
-        }).join('') + '</tbody><tfoot><tr><td>Total</td><td>' + ti + ' in</td><td class="num">' + S.num(ta) + '</td><td class="num">' + S.num(tu) + '</td></tr></tfoot></table></div>'
+            '<td class="num">' + dash(x.activatedToday) + '</td><td class="num">' + dash(x.unitsToday) + '</td></tr>';
+        }).join('') + '</tbody><tfoot><tr><td>Total</td><td>' + (ti ? ti + ' in' : '–') + '</td><td class="num">' + dash(ta) + '</td><td class="num">' + dash(tu) + '</td></tr></tfoot></table></div>'
         : '<div class="card empty"><p class="muted">No promoters yet.</p></div>') +
       '<div id="dsMore"></div>';
     document.getElementById('dsRefresh').onclick = function () { st.project = null; st.report = null; viewProject(p.id, 'day'); };
+    Array.prototype.forEach.call(el.querySelectorAll('[data-pd]'), function (b) {
+      b.onclick = function () {
+        st.pday = { project: p.id, pid: b.getAttribute('data-pd'), date: '', order: list.map(function (x) { return x.id; }) };
+        promoterDay(el, p);
+      };
+    });
     breakdowns(document.getElementById('dsMore'), p);
+  }
+
+  function dash(v) { return v ? S.num(v) : '–'; }
+  function hhmm(t) { return t ? String(t).slice(0, 5) : '–'; }
+
+  /* v1.28: one promoter's day, opened from the Day summary: status, stores and times, sales, last activity; arrows for promoter and day */
+  function promoterDay(el, p) {
+    var pd = st.pday;
+    el.innerHTML = '<div class="loading"><div class="spinner"></div><div>Loading…</div></div>';
+    S.api('promoterDay', { id: p.id, promoterId: pd.pid, date: pd.date }).then(function (res) {
+      if (!document.body.contains(el) || st.pday !== pd) return;
+      var d = res.day;
+      pd.date = d.date;
+      var names = {};
+      (p.promoters || []).forEach(function (x) { names[x.id] = x.name; });
+      var i = pd.order.indexOf(pd.pid);
+      var prevP = i > 0 ? pd.order[i - 1] : '', nextP = i >= 0 && i < pd.order.length - 1 ? pd.order[i + 1] : '';
+      var di = d.days.indexOf(d.date);
+      var prevD = di > 0 ? d.days[di - 1] : (di < 0 ? d.days.filter(function (x) { return x < d.date; }).pop() || '' : '');
+      var nextD = di >= 0 ? d.days[di + 1] || '' : d.days.filter(function (x) { return x > d.date; })[0] || '';
+      if (!nextD && d.date < d.today) nextD = d.today;
+      var status = d.date !== d.today ? (d.shifts.length ? '<span class="ds-st">● Worked</span>' : '<span class="ds-st out">● Not working</span>')
+        : (d.onShift ? '<span class="ds-st in">● Logged in</span>' : '<span class="ds-st out">● ' + (d.shifts.length ? 'Clocked out' : 'Not in today') + '</span>');
+      var tbl = function (head, rows, empty) {
+        return '<div class="card ds-card"><table class="ds ds-b"><thead><tr>' + head.map(function (h) { return '<th' + (h.charAt(0) === '#' ? ' class="num"' : '') + '>' + S.esc(h.replace(/^#/, '')) + '</th>'; }).join('') +
+          '</tr></thead><tbody>' + (rows.length ? rows.join('') : '<tr><td colspan="' + head.length + '" class="muted">' + empty + '</td></tr>') + '</tbody></table></div>';
+      };
+      var t = d.totals;
+      el.innerHTML = '<div class="pd-nav"><button class="link-btn" id="pdBack">‹ Day summary</button>' +
+        '<div class="pd-arrows"><button class="btn btn-ghost btn-sm" id="pdPrevP"' + (prevP ? '' : ' disabled') + ' title="Previous promoter">‹ ' + S.esc(prevP ? names[prevP] || '' : 'Promoter') + '</button>' +
+        '<button class="btn btn-ghost btn-sm" id="pdNextP"' + (nextP ? '' : ' disabled') + ' title="Next promoter">' + S.esc(nextP ? names[nextP] || '' : 'Promoter') + ' ›</button></div></div>' +
+        '<div class="card card-pad pd-head"><div><h2 style="margin:0">' + S.esc(d.promoter.name) + '</h2>' +
+        '<div class="pd-day"><button class="link-btn" id="pdPrevD"' + (prevD ? '' : ' disabled') + ' title="Previous day worked">‹</button><b>' + S.esc(fmtDate(d.date)) + (d.date === d.today ? ' · today' : '') + '</b>' +
+        '<button class="link-btn" id="pdNextD"' + (nextD ? '' : ' disabled') + ' title="Next day worked">›</button></div></div>' +
+        '<div class="pd-side">' + status + '<div class="small muted">Last activity ' + S.esc(d.lastActivity || '–') + '</div>' +
+        '<button class="btn btn-accent btn-sm" id="pdShare">Share picture</button></div></div>' +
+        '<div class="pd-kpis">' + [['Games sold', dash(t.units)], ['Sales', t.amount ? S.money(t.amount) : '–'], ['People activated', dash(t.activated)], ['Hours', t.hours ? Number(t.hours).toFixed(2) : '–']]
+          .map(function (k) { return '<div class="card pd-kpi"><div class="small muted">' + k[0] + '</div><b>' + k[1] + '</b></div>'; }).join('') + '</div>' +
+        '<h2 class="section-title">Shifts</h2>' +
+        tbl(['Stores', 'In', 'Out', '#Hours'], d.shifts.map(function (x) {
+          return '<tr><td>' + S.esc(x.stores || '–') + '</td><td>' + hhmm(x.clockIn) + '</td><td>' + (x.open ? '<span class="ds-st in">still in</span>' : hhmm(x.clockOut)) + '</td><td class="num">' + (x.hours != null ? Number(x.hours).toFixed(2) : '–') + '</td></tr>';
+        }), 'No clock-in this day.') +
+        (d.storeTime.length ? '<h2 class="section-title">Time per store</h2>' + tbl(['Store', 'From', 'To', '#Hours'], d.storeTime.map(function (x) {
+          return '<tr><td>' + S.esc(x.store) + '</td><td>' + hhmm(x.from) + '</td><td>' + hhmm(x.to) + '</td><td class="num">' + Number(x.hours).toFixed(2) + '</td></tr>';
+        }), '') : '') +
+        '<h2 class="section-title">Sold</h2>' +
+        tbl(['Game', '#Units', '#Amount'], d.games.map(function (g) { return '<tr><td>' + S.esc(g.name) + '</td><td class="num">' + S.num(g.units) + '</td><td class="num">' + S.money(g.amount) + '</td></tr>'; }), 'Nothing sold yet.') +
+        (d.stores.length > 1 ? '<h2 class="section-title">By store</h2>' + tbl(['Store', '#People activated', '#Games sold'], d.stores.map(function (x) {
+          return '<tr><td>' + S.esc(x.store) + '</td><td class="num">' + dash(x.activated) + '</td><td class="num">' + dash(x.units) + '</td></tr>';
+        }), '') : '');
+      var go = function (pid, date) { st.pday = { project: p.id, pid: pid, date: date, order: pd.order }; promoterDay(el, p); };
+      document.getElementById('pdBack').onclick = function () { st.pday = null; tabDay(el, p); };
+      document.getElementById('pdPrevP').onclick = function () { go(prevP, d.date); };
+      document.getElementById('pdNextP').onclick = function () { go(nextP, d.date); };
+      document.getElementById('pdPrevD').onclick = function () { go(pd.pid, prevD); };
+      document.getElementById('pdNextD').onclick = function () { go(pd.pid, nextD); };
+      document.getElementById('pdShare').onclick = function () { pdayShare(d, this); };
+    }).catch(function (e) {
+      el.innerHTML = '<button class="link-btn" id="pdBack">‹ Day summary</button><div class="card empty"><p class="neg">' + S.esc(e.message) + '</p></div>';
+      document.getElementById('pdBack').onclick = function () { st.pday = null; tabDay(el, p); };
+    });
+  }
+
+  /* the promoter's day as a picture (same look as the payslip) */
+  function pdayShare(d, btn) {
+    btn.disabled = true;
+    drawPday(d).then(function (blob) {
+      var t = d.totals;
+      var name = 'SHN LEB day - ' + d.promoter.name + ' - ' + d.date + '.png';
+      var text = 'SHN LEB · ' + d.project + '\n' + d.promoter.name + ' · ' + fmtDate(d.date) + '\nGames sold: ' + (t.units || '–') + ' · People activated: ' + (t.activated || '–');
+      if (S.isDesktop()) return S.pictureDialog({ title: 'Promoter day', blob: blob, name: name, text: text });
+      var file = null;
+      try { file = new File([blob], name, { type: 'image/png' }); } catch (e) { file = null; }
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        return navigator.share({ files: [file], text: text }).catch(function (err) { if (err && err.name !== 'AbortError') showSlipImage(blob, name, text); });
+      }
+      showSlipImage(blob, name, text);
+    }).catch(function () { S.toast('Could not make the picture.', true); })
+      .then(function () { btn.disabled = false; });
+  }
+  function drawPday(d) {
+    var logoP = slipLogo ? Promise.resolve(slipLogo) : new Promise(function (res) {
+      var im = new Image(); im.onload = function () { slipLogo = im; res(im); }; im.onerror = function () { res(null); }; im.src = 'assets/logo-white.png';
+    });
+    return logoP.then(function (logo) {
+      var W = 1080, pad = 50, rowH = 52, F = '-apple-system, Segoe UI, Roboto, Arial, sans-serif';
+      var t = d.totals;
+      var lines = [];
+      d.shifts.forEach(function (x) { lines.push([x.stores || 'Shift', hhmm(x.clockIn) + ' – ' + (x.open ? 'still in' : hhmm(x.clockOut))]); });
+      var games = d.games.map(function (g) { return [g.name, S.num(g.units)]; });
+      var H = 300 + 150 + (lines.length + 1) * rowH + (games.length + 1) * rowH + 140;
+      var c = document.createElement('canvas'); c.width = W; c.height = H;
+      var x = c.getContext('2d');
+      x.fillStyle = '#ffffff'; x.fillRect(0, 0, W, H);
+      x.fillStyle = '#1d1d1f'; x.fillRect(0, 0, W, 180);
+      if (logo) { var lh = 70, lw = logo.width * lh / logo.height; x.drawImage(logo, pad, 55, lw, lh); }
+      x.fillStyle = '#fff'; x.textAlign = 'right'; x.font = '600 30px ' + F; x.fillText(d.project, W - pad, 82);
+      x.font = '24px ' + F; x.fillStyle = '#c9c9cf'; x.fillText(fmtDate(d.date), W - pad, 122);
+      x.textAlign = 'left'; x.fillStyle = '#1d1d1f'; x.font = '700 44px ' + F; x.fillText(d.promoter.name, pad, 250);
+      x.font = '24px ' + F; x.fillStyle = '#6b6b73';
+      x.fillText((d.date === d.today ? (d.onShift ? 'Logged in' : 'Not logged in') + ' · ' : '') + 'Last activity ' + (d.lastActivity || '–'), pad, 290);
+      var kp = [['Games sold', t.units ? S.num(t.units) : '–'], ['People activated', t.activated ? S.num(t.activated) : '–'], ['Hours', t.hours ? Number(t.hours).toFixed(2) : '–']];
+      var kw = (W - pad * 2 - 40) / 3;
+      kp.forEach(function (k, i) {
+        var kx = pad + i * (kw + 20);
+        x.fillStyle = '#f4f2ee'; x.fillRect(kx, 320, kw, 110);
+        x.fillStyle = '#6b6b73'; x.font = '22px ' + F; x.fillText(k[0], kx + 20, 358);
+        x.fillStyle = '#1d1d1f'; x.font = '700 38px ' + F; x.fillText(k[1], kx + 20, 408);
+      });
+      var y = 480;
+      var section = function (title, rows, empty) {
+        x.fillStyle = '#EB5C24'; x.font = '700 22px ' + F; x.fillText(title.toUpperCase(), pad, y); y += 16;
+        if (!rows.length) rows = [[empty, '']];
+        rows.forEach(function (r) {
+          y += rowH;
+          x.strokeStyle = '#e6e3dd'; x.beginPath(); x.moveTo(pad, y + 16); x.lineTo(W - pad, y + 16); x.stroke();
+          x.fillStyle = '#1d1d1f'; x.font = '26px ' + F; x.textAlign = 'left';
+          var label = String(r[0]); while (x.measureText(label).width > W - pad * 2 - 260 && label.length > 4) label = label.slice(0, -2);
+          if (label !== String(r[0])) label = label.replace(/.$/, '…');
+          x.fillText(label, pad, y);
+          x.textAlign = 'right'; x.font = '600 26px ' + F; x.fillText(r[1], W - pad, y); x.textAlign = 'left';
+        });
+        y += 70;
+      };
+      section('Shifts', lines, 'No clock-in this day');
+      section('Sold', games, 'Nothing sold yet');
+      return new Promise(function (res) { c.toBlob(res, 'image/png'); });
+    });
   }
 
   /* whole-project totals by store, game and day, under the day summary */

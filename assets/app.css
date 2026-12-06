@@ -1008,3 +1008,17 @@ body.pin-lock .login-wrap { min-height: 0; height: calc(100dvh - 120px); }
 .cat-issues { margin: 0 0 14px; }
 .cat-issues summary { cursor: pointer; }
 .cat-issues .table-wrap { margin-top: 10px; max-height: 320px; overflow: auto; }
+
+/* v1.28 promoter day */
+.ds-name { font-weight: 700; color: inherit; text-decoration: underline; text-underline-offset: 3px; padding: 0; text-align: left; }
+.pd-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.pd-arrows { display: flex; gap: 6px; }
+.pd-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.pd-day { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.pd-day .link-btn { font-size: 22px; line-height: 1; padding: 0 4px; }
+.pd-day .link-btn:disabled { opacity: .3; }
+.pd-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.pd-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
+.pd-kpi { padding: 12px 14px; }
+.pd-kpi b { display: block; font-size: 22px; margin-top: 2px; }
+@media (max-width: 640px) { .pd-kpis { grid-template-columns: 1fr 1fr; } .pd-side { align-items: flex-start; } }

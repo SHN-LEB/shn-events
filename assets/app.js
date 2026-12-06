@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.27.0';
+  var APP_VERSION = '1.28.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -406,8 +406,8 @@
       if (!el) return;
       if (!list || !list.length) { el.innerHTML = ''; return; }
       el.innerHTML = '<details class="card pg-warn cat-issues"><summary><b>SHN Catalogue: ' + list.length + (list.length === 1 ? ' game needs' : ' games need') + ' attention</b> ' +
-        '<span class="small">missing details the portal uses</span></summary><div class="table-wrap"><table class="tbl"><thead><tr><th>Game</th><th>Ref</th><th>Missing</th><th class="num">Row</th></tr></thead><tbody>' +
-        list.map(function (x) { return '<tr><td><b>' + esc(x.name) + '</b></td><td class="muted">' + esc(x.ref) + '</td><td>' + esc(x.missing.join(', ')) + '</td><td class="num">' + x.row + '</td></tr>'; }).join('') +
+        '<span class="small">new games, and games in an open event or a project</span></summary><div class="table-wrap"><table class="tbl"><thead><tr><th>Game</th><th>Ref</th><th>Missing</th><th class="num">Row</th></tr></thead><tbody>' +
+        list.map(function (x) { return '<tr><td><b>' + esc(x.name) + '</b>' + (x.isNew ? ' <span class="tag">New</span>' : '') + '</td><td class="muted">' + esc(x.ref) + '</td><td>' + esc(x.missing.join(', ')) + '</td><td class="num">' + x.row + '</td></tr>'; }).join('') +
         '</tbody></table></div><p class="small muted" style="margin:8px 0 0">Fix them in the SHN Catalogue, then use <b>Refresh catalogue</b> in an event\'s Settings or a project\'s Games tab.</p></details>';
     };
     if (state.catIssues) return show(state.catIssues);
