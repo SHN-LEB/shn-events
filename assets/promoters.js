@@ -155,7 +155,7 @@
     return form;
   }
 
-  var PTABS = [{ id: 'team', label: 'Promoters' }, { id: 'stores', label: 'Stores' }, { id: 'games', label: 'Games' }, { id: 'day', label: 'Day summary' }, { id: 'payslips', label: 'Payslips' }];
+  var PTABS = [{ id: 'team', label: 'Promoters' }, { id: 'stores', label: 'Stores' }, { id: 'games', label: 'Games' }, { id: 'day', label: 'Day summary' }, { id: 'dashboard', label: 'Dashboard' }, { id: 'payslips', label: 'Payslips' }];
 
   function viewProject(id, tab) {
     if (!st.project || st.project.id !== id || !st.project.promoters) {
@@ -192,6 +192,10 @@
     if (tab === 'games') return tabGames(el, p);
     if (tab === 'day' || tab === 'results') return tabDay(el, p);
     if (tab === 'payslips') return tabPayslips(el, p);
+    if (tab === 'dashboard') return window.SHN_PDASH.tab(el, p, { state: st, openDay: function (pid, date, order) {
+      st.pday = { project: p.id, pid: pid, date: date, order: order };
+      location.hash = '#/project/' + encodeURIComponent(p.id) + '/day';
+    } });
     return tabTeam(el, p);
   }
 
@@ -400,36 +404,81 @@
     document.getElementById('refCat').onclick = function () { S.refreshCatalogue(this, 'project', p.id, function () { st.project = null; viewProject(p.id, 'games'); }); };
   }
 
-  /* today at a glance, sized for a phone: promoter, in/out, people activated, games sold */
+  /* a day at a glance, sized for a phone: promoter, in/out, people activated, games sold; arrows and a calendar for other days (v1.29) */
   function tabDay(el, p) {
     if (st.pday && st.pday.project === p.id) return promoterDay(el, p);
-    var list = (p.promoters || []).filter(function (x) { return x.active || x.workedToday || x.unitsToday || x.activatedToday; })
-      .sort(function (a, b) {
-        var ra = a.onShift ? 0 : (a.workedToday ? 1 : 2), rb = b.onShift ? 0 : (b.workedToday ? 1 : 2);
-        return ra !== rb ? ra - rb : (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1);
-      });
-    var tu = 0, ta = 0, ti = 0;
-    list.forEach(function (x) { tu += x.unitsToday || 0; ta += x.activatedToday || 0; if (x.onShift) ti++; });
-    var d = new Date();
-    el.innerHTML = '<div class="ds-head"><b>' + S.esc(d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })) + '</b>' +
-      '<button class="link-btn" id="dsRefresh">Refresh</button></div>' +
-      (list.length ? '<div class="card ds-card"><table class="ds"><thead><tr><th>Promoter</th><th>Status</th><th class="num">People activated</th><th class="num">Games sold</th></tr></thead><tbody>' +
-        list.map(function (x) {
-          var since = x.onShift ? String(x.onShift.since).slice(11, 16) : '';
-          return '<tr><td><button class="link-btn ds-name" data-pd="' + S.esc(x.id) + '">' + S.esc(x.name) + '</button>' + (since ? '<div class="small muted">since ' + S.esc(since) + '</div>' : '') + '</td>' +
-            '<td>' + (x.onShift ? '<span class="ds-st in">● In</span>' : '<span class="ds-st out">● Out</span>') + '</td>' +
-            '<td class="num">' + dash(x.activatedToday) + '</td><td class="num">' + dash(x.unitsToday) + '</td></tr>';
-        }).join('') + '</tbody><tfoot><tr><td>Total</td><td>' + (ti ? ti + ' in' : '–') + '</td><td class="num">' + dash(ta) + '</td><td class="num">' + dash(tu) + '</td></tr></tfoot></table></div>'
-        : '<div class="card empty"><p class="muted">No promoters yet.</p></div>') +
-      '<div id="dsMore"></div>';
-    document.getElementById('dsRefresh').onclick = function () { st.project = null; st.report = null; viewProject(p.id, 'day'); };
-    Array.prototype.forEach.call(el.querySelectorAll('[data-pd]'), function (b) {
-      b.onclick = function () {
-        st.pday = { project: p.id, pid: b.getAttribute('data-pd'), date: '', order: list.map(function (x) { return x.id; }) };
-        promoterDay(el, p);
+    var today = new Date(); today = today.getFullYear() + '-' + ('0' + (today.getMonth() + 1)).slice(-2) + '-' + ('0' + today.getDate()).slice(-2);
+    if (!st.dsDate || st.dsDate.pid !== p.id) st.dsDate = { pid: p.id, date: today };
+    var date = st.dsDate.date, isToday = date === today;
+    var D = window.SHN_PDASH;
+    var head = function (active, start) {
+      var prev = D.addDays(date, -1), next = D.addDays(date, 1);
+      return '<div class="ds-head ds-nav"><button class="link-btn ds-arr" id="dsPrev"' + (start && prev < start ? ' disabled' : '') + ' title="Previous day">‹</button>' +
+        '<button class="ds-date" id="dsCal" title="Pick a date"><b>' + S.esc(new Date(date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })) + '</b>' +
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></button>' +
+        '<button class="link-btn ds-arr" id="dsNext"' + (next > today ? ' disabled' : '') + ' title="Next day">›</button><span class="ds-sp"></span>' +
+        (isToday ? '' : '<button class="link-btn" id="dsToday">Today</button>') + '<button class="link-btn" id="dsRefresh">Refresh</button></div>';
+    };
+    var wire = function (active, start) {
+      var go = function (x) { st.dsDate.date = x; tabDay(el, p); };
+      document.getElementById('dsPrev').onclick = function () { go(D.addDays(date, -1)); };
+      document.getElementById('dsNext').onclick = function () { go(D.addDays(date, 1)); };
+      var t = document.getElementById('dsToday'); if (t) t.onclick = function () { go(today); };
+      document.getElementById('dsCal').onclick = function (e) {
+        e.stopPropagation();
+        var btn = this;
+        D.load(p.id).then(function (d) { D.calendar(btn, date, d.active, d.start < date ? d.start : date, today, go); }).catch(function (er) { S.toast(er.message, true); });
       };
-    });
-    breakdowns(document.getElementById('dsMore'), p);
+      document.getElementById('dsRefresh').onclick = function () { st.project = null; st.report = null; D.drop(p.id); viewProject(p.id, 'day'); };
+    };
+    var table = function (list, live) {
+      var tu = 0, ta = 0, ti = 0;
+      list.forEach(function (x) { tu += x.units || 0; ta += x.act || 0; if (live ? x.in : x.worked) ti++; });
+      return list.length ? '<div class="card ds-card"><table class="ds"><thead><tr><th>Promoter</th><th>Status</th><th class="num">People activated</th><th class="num">Games sold</th></tr></thead><tbody>' +
+        list.map(function (x) {
+          return '<tr><td><button class="link-btn ds-name" data-pd="' + S.esc(x.id) + '">' + S.esc(x.name) + '</button>' + (x.sub ? '<div class="small muted">' + S.esc(x.sub) + '</div>' : '') + '</td>' +
+            '<td>' + x.status + '</td><td class="num">' + dash(x.act) + '</td><td class="num">' + dash(x.units) + '</td></tr>';
+        }).join('') + '</tbody><tfoot><tr><td>Total</td><td>' + (ti ? ti + (live ? ' in' : ' worked') : '–') + '</td><td class="num">' + dash(ta) + '</td><td class="num">' + dash(tu) + '</td></tr></tfoot></table></div>'
+        : '<div class="card empty"><p class="muted">' + (live ? 'No promoters yet.' : 'Nobody worked this day.') + '</p></div>';
+    };
+    var after = function (list) {
+      Array.prototype.forEach.call(el.querySelectorAll('[data-pd]'), function (b) {
+        b.onclick = function () {
+          st.pday = { project: p.id, pid: b.getAttribute('data-pd'), date: date, order: list.map(function (x) { return x.id; }) };
+          promoterDay(el, p);
+        };
+      });
+      var dl = document.getElementById('dsDash'); if (dl) dl.onclick = function () { location.hash = '#/project/' + encodeURIComponent(p.id) + '/dashboard'; };
+    };
+    var foot = '<p class="small muted ds-foot">Totals for the whole project or any period are in the <button class="link-btn" id="dsDash">Dashboard</button>.</p>';
+    if (isToday) {
+      var list = (p.promoters || []).filter(function (x) { return x.active || x.workedToday || x.unitsToday || x.activatedToday; })
+        .sort(function (a, b) {
+          var ra = a.onShift ? 0 : (a.workedToday ? 1 : 2), rb = b.onShift ? 0 : (b.workedToday ? 1 : 2);
+          return ra !== rb ? ra - rb : (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1);
+        }).map(function (x) {
+          return { id: x.id, name: x.name, units: x.unitsToday, act: x.activatedToday, in: !!x.onShift,
+            sub: x.onShift ? 'since ' + String(x.onShift.since).slice(11, 16) : '',
+            status: x.onShift ? '<span class="ds-st in">● In</span>' : '<span class="ds-st out">● Out</span>' };
+        });
+      el.innerHTML = head() + table(list, true) + foot;
+      wire(); after(list);
+      return;
+    }
+    el.innerHTML = head() + '<div class="loading"><div class="spinner"></div><div>Loading the day…</div></div>';
+    wire();
+    D.load(p.id).then(function (d) {
+      if (!document.body.contains(el) || st.dsDate.date !== date) return;
+      var rows = D.dayRows(d, date).filter(function (x) { return x.worked || x.units || x.act; })
+        .sort(function (a, b) { return (b.units - a.units) || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1); })
+        .map(function (x) {
+          return { id: x.id, name: x.name, units: x.units, act: x.act, worked: x.worked,
+            sub: x.since ? x.since + (x.until ? ' – ' + x.until : x.open ? ' – not clocked out' : '') : '',
+            status: x.worked ? '<span class="ds-st">● Worked</span>' : '<span class="ds-st out">● No shift</span>' };
+        });
+      el.innerHTML = head(d.active, d.start) + table(rows, false) + foot;
+      wire(d.active, d.start); after(rows);
+    }).catch(function (e) { el.querySelector('.loading').outerHTML = '<div class="card empty"><p class="neg">' + S.esc(e.message) + '</p></div>'; });
   }
 
   function dash(v) { return v ? S.num(v) : '–'; }
@@ -481,7 +530,7 @@
           return '<tr><td>' + S.esc(x.store) + '</td><td class="num">' + dash(x.activated) + '</td><td class="num">' + dash(x.units) + '</td></tr>';
         }), '') : '');
       var go = function (pid, date) { st.pday = { project: p.id, pid: pid, date: date, order: pd.order }; promoterDay(el, p); };
-      document.getElementById('pdBack').onclick = function () { st.pday = null; tabDay(el, p); };
+      document.getElementById('pdBack').onclick = function () { if (st.dsDate && st.dsDate.pid === p.id) st.dsDate.date = d.date; st.pday = null; tabDay(el, p); };
       document.getElementById('pdPrevP').onclick = function () { go(prevP, d.date); };
       document.getElementById('pdNextP').onclick = function () { go(nextP, d.date); };
       document.getElementById('pdPrevD').onclick = function () { go(pd.pid, prevD); };
@@ -558,32 +607,6 @@
       section('Sold', games, 'Nothing sold yet');
       return new Promise(function (res) { c.toBlob(res, 'image/png'); });
     });
-  }
-
-  /* whole-project totals by store, game and day, under the day summary */
-  function breakdowns(el, p) {
-    if (!st.report || st.report.pid !== p.id) {
-      el.innerHTML = '<div class="loading"><div class="spinner"></div><div>Adding up the project…</div></div>';
-      S.api('projectReport', { id: p.id }).then(function (res) {
-        st.report = res.report; st.report.pid = p.id;
-        if (document.body.contains(el)) breakdowns(el, p);
-      }).catch(function (e) { el.innerHTML = '<p class="neg small">' + S.esc(e.message) + '</p>'; });
-      return;
-    }
-    var r = st.report;
-    var tbl = function (head, rows) {
-      return '<div class="card ds-card"><table class="ds ds-b"><thead><tr>' + head.map(function (h) { return '<th' + (h.charAt(0) === '#' ? ' class="num"' : '') + '>' + S.esc(h.replace(/^#/, '')) + '</th>'; }).join('') +
-        '</tr></thead><tbody>' + (rows.length ? rows.join('') : '<tr><td colspan="' + head.length + '" class="muted">Nothing yet.</td></tr>') + '</tbody></table></div>';
-    };
-    var n = function (v) { return '<td class="num">' + S.num(v) + '</td>'; };
-    var tbl4 = function (head, rows) { return tbl(head, rows).replace('ds ds-b', 'ds ds-b ds-b4'); };
-    el.innerHTML = '<p class="small muted" style="margin:18px 2px 0">Since the project started</p>' +
-      '<h2 class="section-title">By store</h2>' +
-      tbl(['Store', '#People activated', '#Games sold'], r.stores.map(function (x) { return '<tr><td>' + S.esc(x.store) + '</td>' + n(x.activated) + n(x.units) + '</tr>'; })) +
-      '<h2 class="section-title">By game</h2>' +
-      tbl(['Game', '#Games sold'], r.games.map(function (x) { return '<tr><td>' + S.esc(x.name) + '</td>' + n(x.units) + '</tr>'; })) +
-      '<h2 class="section-title">By day</h2>' +
-      tbl4(['Day', '#Promoters', '#People activated', '#Games sold'], r.days.map(function (x) { return '<tr><td>' + S.esc(fmtDate(x.date)) + '</td>' + n(x.promoters) + n(x.activated) + n(x.units) + '</tr>'; }));
   }
 
   /* payslip per promoter: a row per day, totals at the bottom; Shifts edited in the sheet show here */

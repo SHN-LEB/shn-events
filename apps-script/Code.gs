@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.28.0';
+const APP_VERSION = '1.29.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -428,6 +428,7 @@ function route_(req) {
     case 'saveLocation': requireAdmin_(req); return { project: saveLocation_(req.id, req.location || {}) };
     case 'uploadLogo': requireAdmin_(req); return { project: uploadLogo_(req.id, req.locationId, req.image) };
     case 'setProjectStatus': requireAdmin_(req); return { project: setProjectStatus_(req.id, req.status) };
+    case 'projectDashboard': requireAdmin_(req); return { dash: projectDashboard_(req.id) };
     case 'projectReport': requireAdmin_(req); return { report: projectReport_(req.id) };
     case 'payslip': requireAdmin_(req); return { payslip: payslip_(req.id, req.promoterId, req.from, req.to) };
     case 'promoterPublic': return { info: promoterPublic_(req.projectId, req.promoterId) };
@@ -3913,6 +3914,35 @@ function promoterSync_(projectId, ctx, s) {
 }
 
 /* ------------------------------------------------------------------ project results for the portal */
+/* v1.29: everything the Dashboard and the Day summary of past days add up, in short rows; the page does the sums for any period */
+function projectDashboard_(id) {
+  const o = openProject_(id, false);
+  const ss = o.ss;
+  const promoters = readPromoters_(ss).map(function (p) { return { id: p.id, name: p.name, active: p.active }; });
+  const known = {};
+  promoters.forEach(function (p) { known[p.id] = 1; });
+  const locations = readLocations_(ss).map(function (l) { return { id: l.id, store: l.store, branch: l.branch || '' }; });
+  const games = {}, rows = [];
+  let first = '';
+  ss.getSheetByName('Results').getDataRange().getValues().slice(1).forEach(function (r) {
+    const n = Number(r[7]) || 0, date = dateStr_(r[0]);
+    if (!n || !date) return;
+    const pid = String(r[1]), ref = String(r[5]);
+    if (!known[pid]) { known[pid] = 1; promoters.push({ id: pid, name: String(r[2]) || pid, active: false }); }
+    if (ref !== ACTIVATED_REF && !games[ref]) games[ref] = String(r[6]);
+    if (!locations.some(function (l) { return l.id === String(r[3]); })) locations.push({ id: String(r[3]), store: String(r[4]), branch: '' });
+    rows.push([date, pid, String(r[3]), ref === ACTIVATED_REF ? '_act' : ref, n, Number(r[8]) || 0]);
+    if (!first || date < first) first = date;
+  });
+  const shifts = readShifts_(ss).filter(function (x) { return x.date; }).map(function (x) {
+    if (!first || x.date < first) first = x.date;
+    return [x.date, x.promoterId, x.hours == null ? 0 : x.hours, x.clockIn.slice(11), x.clockOut.slice(11), x.clockOut ? 0 : 1, x.stores];
+  });
+  const today = nowStamp_().slice(0, 10);
+  const created = String(o.project.createdDate || '').slice(0, 10);
+  return { start: first || (isIsoDate_(created) ? created : today), today: today, promoters: promoters, locations: locations, games: games, rows: rows, shifts: shifts };
+}
+
 function projectReport_(id) {
   const o = openProject_(id, false);
   const ss = o.ss;
