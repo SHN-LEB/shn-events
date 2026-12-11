@@ -2044,12 +2044,12 @@
     var soldSince = function (p) { return st.exp[p.ref] != null ? Math.max(0, st.exp[p.ref] - expNow(p)) : 0; };
     var blankS = function (p) { var v = st.values[p.ref] || {}; return v.s === '' || v.s == null; };
     var blankD = function (p) { var v = st.values[p.ref] || {}; return !!p.demo && (v.d === '' || v.d == null); };
-    var diffTxt = function (n) { return (n > 0 ? '+' : '') + n; };
+    var diffTxt = function (n) { return n === 0 ? '✓ matches' : (n > 0 ? '+' : '') + n; };
     var banner = '';
     if (flags) {
       banner = nFlag
         ? '<div class="ct-banner bad"><b>' + nFlag + (nFlag === 1 ? ' game doesn\'t' : ' games don\'t') + ' match.</b> ' +
-          (revealed ? 'The differences are shown and the counts are locked. Write a note on what is wrong, then save.'
+          (revealed ? 'The differences are shown. Fix any number you got wrong, write a note on what is still off, then submit.'
             : 'Count ' + (nFlag === 1 ? 'it' : 'them') + ' again (red box), then press Check again. Check ' + st.checks + ' of ' + MAX_CHECKS + '.') + '</div>'
         : '<div class="ct-banner ok"><b>✓ Everything matches.</b> Submit the count.</div>';
     }
@@ -2058,7 +2058,7 @@
       '<div class="search-wrap ct-search"><input class="input" id="ctSearch" type="search" placeholder="Search a game, ref code or barcode" value="' + S.esc(pos.ctQuery || '') + '" autocomplete="off" enterkeyhint="search">' +
       '<button class="scan-btn" id="countScan" type="button" aria-label="Scan to count" title="Scan to count">' + ICONS.scan + '</button></div>' +
       '<div class="count-tools">' + (flags ? '<button class="link-btn" id="ctAll">' + (st.showAll ? 'Show only the games to recount' : 'Show all games') + '</button>' : '') +
-      (revealed ? '' : '<button class="link-btn" id="ctZero">Fill blanks with 0</button>') + '</div></section>' +
+      '<button class="link-btn" id="ctZero">Fill blanks with 0</button></div></section>' +
       banner +
       '<section class="co-card"><table class="count-tbl"><thead><tr><th>Product</th><th>Stock</th><th>Demo</th><th>Refill</th></tr></thead><tbody>' +
       prods.map(function (p, i) {
@@ -2068,8 +2068,9 @@
         var rq = refills[p.ref];
         var box = function (k, val, on) {
           var cls = 'input ct-in' + (f && f[k] ? ' ct-red' : '') + (val === '' || val == null ? ' ct-blank' : '');
-          return '<input class="' + cls + '" data-k="' + k + '" data-i="' + i + '" inputmode="numeric" enterkeyhint="next" value="' + S.esc(val == null ? '' : val) + '"' + (lock ? ' disabled' : '') + '>' +
-            (lock && f[k] ? '<div class="ct-diff">' + diffTxt(Number(val) - (k === 's' ? expS(p) : (p.demo || 0))) + '</div>' : '');
+          // v1.30: after the 3rd check the differences show, and the boxes stay editable (the difference updates as they type)
+          return '<input class="' + cls + '" data-k="' + k + '" data-i="' + i + '" inputmode="numeric" enterkeyhint="next" value="' + S.esc(val == null ? '' : val) + '">' +
+            (lock && f[k] ? '<div class="ct-diff" data-diff="' + k + '">' + diffTxt((val === '' || val == null ? 0 : Number(val)) - (k === 's' ? expS(p) : (p.demo || 0))) + '</div>' : '');
         };
         return '<tr data-ref="' + S.esc(p.ref) + '"' + (hide ? ' hidden' : '') + '><td class="ct-name">' + S.esc(p.name) +
           (lock ? '<input class="input ct-note" data-note="' + S.esc(p.ref) + '" placeholder="What is wrong?" value="' + S.esc(st.notes[p.ref] || '') + '">' : '') + '</td>' +
@@ -2120,6 +2121,7 @@
         st.values[ref][inp.getAttribute('data-k')] = inp.value;
         if (inp.getAttribute('data-k') === 's') { var pp = product(pos, ref); if (inp.value === '') delete st.exp[ref]; else if (pp && st.exp[ref] == null) st.exp[ref] = expNow(pp); }
         inp.classList.toggle('ct-blank', inp.value === '');
+        liveDiff(ref);
         keep();
       });
       inp.addEventListener('keydown', function (e) {
@@ -2134,13 +2136,25 @@
       inp.addEventListener('input', function () { st.notes[inp.getAttribute('data-note')] = inp.value.slice(0, 200); keep(); });
     });
     keepAboveKeyboard(root);
+    // after the 3rd check: the difference shown under a box follows what is typed
+    function liveDiff(ref) {
+      if (!revealed || !flags || !flags[ref]) return;
+      var tr = row(ref), p = product(pos, ref), v = st.values[ref] || {};
+      if (!tr || !p) return;
+      ['s', 'd'].forEach(function (k) {
+        var el = tr.querySelector('[data-diff="' + k + '"]'), inp = tr.querySelector('[data-k="' + k + '"]');
+        if (!el || !inp) return;
+        var dlt = (v[k] === '' || v[k] == null ? 0 : Number(v[k])) - (k === 's' ? expS(p) : (p.demo || 0));
+        el.innerHTML = diffTxt(dlt);
+        inp.classList.toggle('ct-red', dlt !== 0);
+      });
+    }
     var all = root.querySelector('#ctAll');
     if (all) all.onclick = function () { st.showAll = !st.showAll; keep(); renderCount(pos); };
     root.querySelector('#countScan').onclick = function () {
       openScanner(pos, { title: 'Scan to count', count: {
         get: function (ref) { return st.values[ref] || {}; },
         set: function (ref, v) {
-          if (revealed && flags && flags[ref]) { S.toast('This game is locked after 3 checks.', true); return; }
           st.values[ref] = st.values[ref] || {};
           st.values[ref].s = v.s;
           var pp = product(pos, ref); if (pp && st.exp[ref] == null) st.exp[ref] = expNow(pp);
@@ -2150,6 +2164,7 @@
           if (tr) {
             var si = tr.querySelector('[data-k="s"]'), di = tr.querySelector('[data-k="d"]');
             if (si) si.value = v.s; if (di && v.d !== undefined) di.value = v.d;
+            liveDiff(ref);
           }
         },
         done: function (ref) {
@@ -2196,7 +2211,6 @@
       var b = blanks();
       if (!b.length) { S.toast('No blank boxes.'); return; }
       b.forEach(function (p) {
-        if (revealed && flags && flags[p.ref]) return;
         st.values[p.ref] = st.values[p.ref] || {};
         if (blankS(p)) { st.values[p.ref].s = '0'; st.exp[p.ref] = expNow(p); }
         if (blankD(p)) st.values[p.ref].d = '0';
