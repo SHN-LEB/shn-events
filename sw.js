@@ -1,5 +1,5 @@
 /* SHN LEB Events — offline support: keeps the app and product pictures on the device. */
-var CACHE = 'shn-leb-events-v37';
+var CACHE = 'shn-leb-events-v38';
 var SHELL = ['./', 'index.html', 'config.js', 'assets/app.css', 'assets/app.js', 'assets/pos.js', 'assets/promoters.js', 'assets/pdash.js', 'assets/vendor/qrcode.js', 'assets/vendor/zxing.min.js', 'assets/whish.png',
   'assets/logo-white.png', 'assets/logo-round.png', 'assets/logo-dark.png', 'assets/icon-64.png', 'assets/icon-192.png'];
 
@@ -18,6 +18,7 @@ self.addEventListener('fetch', function (e) {
   if (req.method !== 'GET') return;
   var url = new URL(req.url);
   if (/script\.google(usercontent)?\.com$/.test(url.hostname)) return; // the back office: never cached
+  if (/version\.json$/.test(url.pathname)) return; // the update check: always from the network
 
   // product pictures: from the device first, download once
   if (req.destination === 'image' || /cdn\.shopify\.com$/.test(url.hostname) || /\/cdn\/shop\//.test(url.pathname)) {

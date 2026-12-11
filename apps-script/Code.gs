@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.29.0';
+const APP_VERSION = '1.30.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -46,6 +46,7 @@ const MASTER_SETTINGS = [
   ['DEFAULT_STAFF_RATE', 3, 'Hourly rate (USD) suggested in the break-even simulation'],
   ['WHISH_PAY_LINK', 'https://whish.money/app/pay/WttWZdc0D', 'Link inside the Whish QR code shown for online payments. Paste a new link to change the QR; leave empty to hide the Whish button'],
   ['SHOP_DOMAIN', 'superheatedneurons.com', 'Website the POS takes product pictures from (matched by SKU = Ref Code)'],
+  ['REPORT_WHATSAPP', '70150802', 'WhatsApp number promoters send their day summary to (each project can change it in the portal)'],
   ['TRACKER_COUNTRY', 'LEB', 'Sales Tracker tab: Country'],
   ['TRACKER_CHANNEL', 'Community', 'Sales Tracker tab: Channel'],
   ['TRACKER_CHANNEL_TYPE', 'Events', 'Sales Tracker tab: Channel Type'],
@@ -419,7 +420,12 @@ function route_(req) {
     case 'addExpense': requireAdmin_(req); return { expense: addExpense_(req.id, req.expense) };
     case 'updateExpense': requireAdmin_(req); return { expense: addExpense_(req.id, req.expense, req.expenseId) };
     case 'deleteExpense': requireAdmin_(req); return { deleted: deleteExpense_(req.id, req.expenseId) };
-    case 'pnl': requireAdmin_(req); return { pnl: pnl_(req.id, req.writeSheet !== false) };
+    case 'staffAcross': requireAdmin_(req); return staffAcross_();
+    case 'combinedSlip': requireAdmin_(req); return { slip: combinedSlip_(req.name, req.from, req.to) };
+    case 'inventoryEdit': requireAdmin_(req); return { edit: inventoryEdit_(req.id) };
+    case 'saveOpening': requireAdmin_(req); return { edit: saveOpening_(req.id, req.rows) };
+    case 'saveMove': requireAdmin_(req); return { edit: saveMove_(req.id, req.move) };
+    case 'pnl': requireAdmin_(req); return { pnl: isIsoDate_(String(req.day || '')) ? pnl_(req.id, false, String(req.day)) : pnl_(req.id, req.writeSheet !== false) };
     // promoters
     case 'listProjects': requireAdmin_(req); return { projects: listProjects_() };
     case 'createProject': requireAdmin_(req); return createProject_(req.name, req.copyFrom, req.copy);
@@ -427,6 +433,7 @@ function route_(req) {
     case 'savePromoter': requireAdmin_(req); return { project: savePromoter_(req.id, req.promoter || {}) };
     case 'saveLocation': requireAdmin_(req); return { project: saveLocation_(req.id, req.location || {}) };
     case 'uploadLogo': requireAdmin_(req); return { project: uploadLogo_(req.id, req.locationId, req.image) };
+    case 'setProjectWhatsapp': requireAdmin_(req); return { whatsapp: setProjectWhatsapp_(req.id, req.number) };
     case 'setProjectStatus': requireAdmin_(req); return { project: setProjectStatus_(req.id, req.status) };
     case 'projectDashboard': requireAdmin_(req); return { dash: projectDashboard_(req.id) };
     case 'projectReport': requireAdmin_(req); return { report: projectReport_(req.id) };
@@ -1800,8 +1807,11 @@ function recordSale_(id, sale) {
     if (sale.approval && !approved) throw userError_(String(sale.approval).indexOf('APPROVAL:') === 0 ? 'The manager approval was not found.' : 'The manager PIN is wrong.', 'invalid');
     let needsApproval = false;
 
-    const seller = String(sale.seller || '').trim();
-    if (activeStaffNames_(ss).indexOf(seller) < 0) throw userError_('Pick who made the sale.', 'invalid');
+    // v1.30: several staff can share a sale ("Maya + Rami"); each name must be on the staff list
+    const sellerList = sellersOf_(sale.seller);
+    const activeNames = activeStaffNames_(ss);
+    if (!sellerList.length || sellerList.some(function (n) { return activeNames.indexOf(n) < 0; })) throw userError_('Pick who made the sale.', 'invalid');
+    const seller = sellerList.join(' + ');
 
     const items = {};
     getInventory_(id).items.forEach(function (it) { items[it.ref] = it; });
@@ -2077,10 +2087,13 @@ function recordCount_(id, c) {
       const hasS = l.sellable !== '' && l.sellable != null, hasD = l.demo !== '' && l.demo != null;
       if (!hasS && !hasD) return;
       const cs = hasS ? Math.round(Number(l.sellable)) : '', cd = hasD ? Math.round(Number(l.demo)) : '';
-      const ds = hasS ? cs - it.live : '', dd = hasD ? cd - it.demo : '';
+      // v1.30: games sold after this one was counted (the phone tells us) are added back to what was expected then
+      const sold = Math.max(0, Math.round(Number(l.soldSince) || 0));
+      const exp = it.live + sold;
+      const ds = hasS ? cs - exp : '', dd = hasD ? cd - it.demo : '';
       const fs = l.firstSellable === '' || l.firstSellable == null ? '' : Math.round(Number(l.firstSellable));
       const fd = l.firstDemo === '' || l.firstDemo == null ? '' : Math.round(Number(l.firstDemo));
-      rows.push([cid, stamp, it.ref, it.name, it.live, cs, ds, it.demo, cd, dd, by, purpose, state.tag, fs, fd, checks, String(l.note || '').slice(0, 200)]);
+      rows.push([cid, stamp, it.ref, it.name, exp, cs, ds, it.demo, cd, dd, by, purpose, state.tag, fs, fd, checks, String(l.note || '').slice(0, 200)]);
       result.push({ ref: it.ref, diffSellable: ds, diffDemo: dd });
     });
     if (!rows.length) throw userError_('Enter at least one quantity.', 'invalid');
@@ -2375,6 +2388,150 @@ function setRefill_(id, requestId, status, toStock) {
   return req;
 }
 
+/* ------------------------------------------------------------------ v1.30 combined payslip: one staff member across events,
+   matched by name (spelled the same in each event's Settings). Each event's own rates and its own P&L stay as they are. */
+function staffAcross_() {
+  const names = {};
+  const events = [];
+  listEvents_().forEach(function (ev) {
+    if (isDraft_(ev) || !ev.sheetId) return;
+    try {
+      const st = readStaff_(openSS_(ev.sheetId));
+      st.forEach(function (p) { if (p.name) (names[p.name] = names[p.name] || []).push(ev.name); });
+      events.push({ id: ev.id, name: ev.name, start: ev.startDate, end: ev.endDate });
+    } catch (e) { Logger.log('staff of ' + ev.name + ': ' + e); }
+  });
+  return { staff: Object.keys(names).sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : 1; }).map(function (n) { return { name: n, events: names[n] }; }), events: events };
+}
+
+function combinedSlip_(name, from, to) {
+  name = String(name || '').trim();
+  if (!name) throw userError_('Pick the staff member.', 'invalid');
+  from = isIsoDate_(String(from || '')) ? String(from) : '';
+  to = isIsoDate_(String(to || '')) ? String(to) : '';
+  const out = [];
+  listEvents_().forEach(function (ev) {
+    if (isDraft_(ev) || !ev.sheetId) return;
+    if (from && ev.endDate && ev.endDate < from) return;
+    if (to && ev.startDate && ev.startDate > to) return;
+    const ss = openSS_(ev.sheetId);
+    const person = readStaff_(ss).filter(function (p) { return p.name === name; })[0];
+    if (!person) return;
+    const settings = readEventSettings_(ev.sheetId);
+    const rows = eventReport_(ev.id).pay.filter(function (d) { return d.name === name && (!from || d.date >= from) && (!to || d.date <= to); })
+      .sort(function (a, b) { return a.date < b.date ? -1 : 1; }).map(function (d) {
+        const ins = d.shifts.map(function (x) { return x.in; }).filter(Boolean).sort();
+        const outs = d.shifts.map(function (x) { return x.out; }).filter(Boolean).sort();
+        return { date: d.date, timeIn: ins[0] || '', timeOut: d.open ? '' : (outs[outs.length - 1] || ''), open: d.open, hours: d.hours, hourCost: d.hoursCost,
+          units: d.units, commission: d.commission, total: d.pay };
+      });
+    if (!rows.length) return;
+    out.push({ id: ev.id, name: ev.name, rows: rows,
+      rate: { hourlyRate: person.hourlyRate, commissionUnder: person.commissionUnder, commissionOver: person.commissionOver, threshold: commissionThreshold_(settings, person) } });
+  });
+  return { name: name, from: from, to: to, events: out };
+}
+
+/* ------------------------------------------------------------------ v1.30 edit the opening stock (Listing) and the
+   refills / returns (Stock Moves) from the portal. Rows are found by their position, checked against the product name. */
+function inventoryEdit_(id) {
+  const ev = rowToEvent_(findEventRow_(id).values);
+  if (isDraft_(ev)) throw userError_('Launch the event first: its Google Sheet is created at launch.', 'draft');
+  const ss = openSS_(ev.sheetId);
+  const lst = ss.getSheetByName('Listing'), mv = ss.getSheetByName('Stock Moves');
+  const n = Math.max(1, lst.getLastRow());
+  const opening = [];
+  lst.getRange(2, LIST_NAME_COL, Math.max(1, n - 1), 3).getValues().forEach(function (r, i) {
+    const name = String(r[0] || '').trim();
+    if (name) opening.push({ row: i + 2, name: name, opening: Number(r[1]) || 0, demo: Number(r[2]) || 0 });
+  });
+  const moves = [];
+  mv.getDataRange().getValues().slice(1).forEach(function (r, i) {
+    const name = String(r[2] || '').trim(), q = Number(r[3]) || 0;
+    if (!name && !q) return;
+    moves.push({ row: i + 2, date: dateStr_(r[0]) || String(r[0] || ''), name: name, qty: q, note: String(r[4] || '') });
+  });
+  const set = ss.getSheetByName('Settings');
+  const cat = set.getRange(2, CATALOG_COL, Math.max(1, set.getLastRow() - 1), 1).getValues().map(function (r) { return String(r[0] || '').trim(); }).filter(Boolean);
+  const ext = [];
+  lst.getRange(2, CONS_COL, Math.max(1, n - 1), 1).getValues().forEach(function (r) { const x = String(r[0] || '').trim(); if (x) ext.push(x); });
+  return { opening: opening, moves: moves.reverse(), catalogue: cat, products: opening.map(function (o) { return o.name; }).concat(ext) };
+}
+
+function saveOpening_(id, rows) {
+  const ev = openEventForWrite_(id);
+  const ss = openSS_(ev.sheetId);
+  const lst = ss.getSheetByName('Listing');
+  const set = ss.getSheetByName('Settings');
+  const cat = {};
+  set.getRange(2, CATALOG_COL, Math.max(1, set.getLastRow() - 1), 1).getValues().forEach(function (r) { const x = String(r[0] || '').trim(); if (x) cat[catKey_(x)] = x; });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const n = Math.max(2, lst.getLastRow() + 1);
+    const cur = lst.getRange(2, LIST_NAME_COL, n - 1, 3).getValues();
+    const qty = function (v) { const x = Math.round(Number(v)); if (isNaN(x) || x < 0) throw userError_('Quantities must be 0 or more.', 'invalid'); return x; };
+    let free = cur.length;
+    for (let i = cur.length - 1; i >= 0; i--) { if (String(cur[i][0]).trim()) break; free = i; }
+    const seen = {};
+    (rows || []).forEach(function (r) {
+      const name = cat[catKey_(r.name)];
+      if (!name) throw userError_('"' + r.name + '" is not in the event catalogue.', 'invalid');
+      if (seen[catKey_(name)] && !r.remove) throw userError_('"' + name + '" is listed twice.', 'invalid');
+      seen[catKey_(name)] = 1;
+      let idx = -1;
+      if (r.row) {
+        idx = Number(r.row) - 2;
+        if (!cur[idx] || catKey_(cur[idx][0]) !== catKey_(r.oldName || name)) throw userError_('The sheet changed while you were editing. Refresh and try again.', 'conflict');
+      }
+      if (r.remove) { if (idx >= 0) cur[idx] = ['', '', '']; return; }
+      if (idx < 0) { idx = free++; if (!cur[idx]) cur.push(['', '', '']); }
+      cur[idx] = [name, qty(r.opening), qty(r.demo)];
+    });
+    lst.getRange(2, LIST_NAME_COL, cur.length, 3).setValues(cur);
+  } finally {
+    lock.releaseLock();
+  }
+  return inventoryEdit_(id);
+}
+
+function saveMove_(id, m) {
+  const ev = openEventForWrite_(id);
+  const ss = openSS_(ev.sheetId);
+  const mv = ss.getSheetByName('Stock Moves');
+  const ed = inventoryEdit_(id);
+  const names = {};
+  ed.products.forEach(function (x) { names[catKey_(x)] = x; });
+  m = m || {};
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    if (m.remove) {
+      const r = Number(m.row);
+      if (!(r > 1) || catKey_(mv.getRange(r, 3).getValue()) !== catKey_(m.name)) throw userError_('The sheet changed while you were editing. Refresh and try again.', 'conflict');
+      mv.getRange(r, 1).setValue('');
+      mv.getRange(r, 3, 1, 3).setValues([['', '', '']]);
+      return inventoryEdit_(id);
+    }
+    const name = names[catKey_(m.name)];
+    if (!name) throw userError_('Pick a game of this event.', 'invalid');
+    const q = Math.round(Number(m.qty));
+    if (!q) throw userError_('Enter the quantity: + for stock coming in, − for stock going back.', 'invalid');
+    const date = isIsoDate_(String(m.date || '')) ? String(m.date) : nowStamp_().slice(0, 10);
+    let r = Number(m.row) || 0;
+    if (r) {
+      if (catKey_(mv.getRange(r, 3).getValue()) !== catKey_(m.oldName || name)) throw userError_('The sheet changed while you were editing. Refresh and try again.', 'conflict');
+    } else {
+      r = Math.max(lastFilled_(mv, 1), lastFilled_(mv, 3)) + 1;
+    }
+    mv.getRange(r, 1).setNumberFormat('@').setValue(date);
+    mv.getRange(r, 3, 1, 3).setValues([[name, q, String(m.note || '').slice(0, 200)]]);
+  } finally {
+    lock.releaseLock();
+  }
+  return inventoryEdit_(id);
+}
+
 /* last row with a value in one column (Stock Moves has a header formula in B that fills the column) */
 function lastFilled_(sh, col) {
   const v = sh.getRange(1, col, Math.max(1, sh.getLastRow()), 1).getValues();
@@ -2458,9 +2615,12 @@ function daySummary_(id, dayNumber) {
     const k = String(r[5]);
     prods[k] = prods[k] || { name: String(r[6]), units: 0, sales: 0 };
     prods[k].units += q; prods[k].sales = round2_(prods[k].sales + t);
-    const se = String(r[4] || '');
-    sellers[se] = sellers[se] || { name: se, units: 0, sales: 0 };
-    sellers[se].units += q; sellers[se].sales = round2_(sellers[se].sales + t);
+    const sels = sellersOf_(r[4]);
+    (sels.length ? sels : ['']).forEach(function (se) {
+      sellers[se] = sellers[se] || { name: se, units: 0, sales: 0 };
+      sellers[se].units = Math.round((sellers[se].units + q / Math.max(1, sels.length)) * 100) / 100;
+      sellers[se].sales = round2_(sellers[se].sales + t / Math.max(1, sels.length));
+    });
   });
   const dayNo = row ? Number(row[0]) : null;
   const demo = dayNo ? demoTotals_(ss, dayNo) : { plays: 0, customers: 0, byProduct: {} };
@@ -2578,6 +2738,13 @@ function catalogueNames_() {
   return cachedJson_('catnames', 21600, function () { return loadCatalogue_().map(function (r) { return r[0]; }); });
 }
 
+/* v1.30: the names in a Seller cell ("Maya + Rami" when a sale was shared) */
+function sellersOf_(v) {
+  const out = [];
+  String(v || '').split(/\s*\+\s*/).forEach(function (n) { n = n.trim(); if (n && out.indexOf(n) < 0) out.push(n); });
+  return out;
+}
+
 /* For the management tabs: cash, shifts and pay, counts, days. */
 function eventReport_(id) {
   const ev = rowToEvent_(findEventRow_(id).values);
@@ -2605,20 +2772,24 @@ function eventReport_(id) {
       diffUsd: Number(r[10]) || 0, diffLbp: Number(r[11]) || 0, purpose: String(r[12]), day: r[13] };
   });
 
-  // commission per seller per day, on the price actually paid
+  // commission per seller per day, on the price actually paid; a shared sale gives each seller a share of their own rate
   const comm = {}, unitsBy = {};
   sales.forEach(function (r) {
     if (String(r[20] || '').trim()) return;
     const q = Number(r[8]) || 0;
     if (!q) return;
-    const p = byName[String(r[4])];
-    if (!p) return;
+    const names = sellersOf_(r[4]);
     const unitPaid = Math.abs(Number(r[11]) || 0) / Math.abs(q);
-    const rate = unitPaid >= commissionThreshold_(settings, p) ? p.commissionOver : p.commissionUnder;
-    const k = dateStr_(r[2]) + '|' + p.name;
-    comm[k] = round2_((comm[k] || 0) + rate * q);
-    unitsBy[k] = (unitsBy[k] || 0) + q;
+    names.forEach(function (n) {
+      const p = byName[n];
+      if (!p) return;
+      const rate = unitPaid >= commissionThreshold_(settings, p) ? p.commissionOver : p.commissionUnder;
+      const k = dateStr_(r[2]) + '|' + p.name;
+      comm[k] = (comm[k] || 0) + rate * q / names.length;
+      unitsBy[k] = (unitsBy[k] || 0) + q / names.length;
+    });
   });
+  Object.keys(comm).forEach(function (k) { comm[k] = round2_(comm[k]); unitsBy[k] = Math.round(unitsBy[k] * 100) / 100; });
 
   // shifts → hours per person per day
   const shiftRows = ss.getSheetByName('Shifts').getDataRange().getValues().slice(1).filter(function (r) { return String(r[1]).trim(); });
@@ -2760,7 +2931,8 @@ function fmtTrackerDate_(iso) {
 }
 
 /* The P&L (and dashboard figures). With writeSheet, also rewrites the P&L and Sales Tracker tabs. */
-function pnl_(id, writeSheet) {
+/* v1.30: day = one date only (the Dashboard's day selector); the sheet is not written then */
+function pnl_(id, writeSheet, day) {
   const ev = rowToEvent_(findEventRow_(id).values);
   const ss = openSS_(ev.sheetId);
   const settings = readEventSettings_(ev.sheetId);
@@ -2769,7 +2941,7 @@ function pnl_(id, writeSheet) {
   const inv = getInventory_(id);
   const items = {};
   inv.items.forEach(function (it) { items[it.ref] = it; });
-  const sales = ss.getSheetByName('Sales').getDataRange().getValues().slice(1).filter(function (r) { return String(r[0]).trim() && !String(r[20] || '').trim(); });
+  const sales = ss.getSheetByName('Sales').getDataRange().getValues().slice(1).filter(function (r) { return String(r[0]).trim() && !String(r[20] || '').trim() && (!day || dateStr_(r[2]) === day); });
 
   let total = 0, shn = 0, ext = 0, vat = 0, online = 0, units = 0, returns = 0, discounts = 0;
   const byChannel = { Whish: 0, Card: 0, other: 0 };
@@ -2801,9 +2973,11 @@ function pnl_(id, writeSheet) {
     c.sales = round2_(c.sales + t); c.units += q;
     const pr = byProduct[ref] = byProduct[ref] || { ref: ref, name: String(r[6]), sales: 0, units: 0 };
     pr.sales = round2_(pr.sales + t); pr.units += q;
-    const sel = String(r[4] || '');
-    const se = bySeller[sel] = bySeller[sel] || { name: sel, sales: 0, units: 0 };
-    se.sales = round2_(se.sales + t); se.units += q;
+    const sels = sellersOf_(r[4]);
+    (sels.length ? sels : ['']).forEach(function (sel) {
+      const se = bySeller[sel] = bySeller[sel] || { name: sel, sales: 0, units: 0 };
+      se.sales = round2_(se.sales + t / Math.max(1, sels.length)); se.units = Math.round((se.units + q / Math.max(1, sels.length)) * 100) / 100;
+    });
     if (q > 0 && !String(r[24] || '').trim()) tickets[String(r[0])] = true;
   });
   const report = eventReport_(id);
@@ -2848,7 +3022,13 @@ function pnl_(id, writeSheet) {
       targetSales: settings['Daily Target Sales (USD)'] === '' ? null : Number(settings['Daily Target Sales (USD)']) || null
     }
   };
-  const demo = demoTotals_(ss, null);
+  let demoDay = null;
+  if (day) {
+    const dr = ss.getSheetByName('Days') ? ss.getSheetByName('Days').getDataRange().getValues().slice(1).filter(function (r) { return String(r[1]) === day || dateStr_(r[1]) === day; })[0] : null;
+    demoDay = dr ? Number(dr[0]) : -1;
+  }
+  const demo = demoDay === -1 ? { plays: 0, customers: 0, byProduct: {} } : demoTotals_(ss, demoDay);
+  out.dashboard.day = day || '';
   out.dashboard.demoPlays = demo.plays;
   out.dashboard.customersActivated = demo.customers;
   out.dashboard.demoProducts = Object.keys(demo.byProduct).map(function (k) { return demo.byProduct[k]; }).sort(function (a, b) { return b.plays - a.plays; });
@@ -3191,6 +3371,18 @@ const PROMO_TOKEN_DAYS = 14;
 const ACTIVATED_REF = '_act';
 
 function projectsSheet_() { return master_().getSheetByName('Projects'); }
+
+/* v1.30: the WhatsApp number a project's promoters send their day summary to (master default, changeable per project) */
+function projectWhatsapp_(id) {
+  const v = PropertiesService.getScriptProperties().getProperty('projwa_' + id);
+  return String(v != null ? v : masterSetting_('REPORT_WHATSAPP') || '').replace(/[^0-9+]/g, '');
+}
+function setProjectWhatsapp_(id, number) {
+  openProject_(id, false);
+  const n = String(number || '').replace(/[^0-9+]/g, '').slice(0, 20);
+  PropertiesService.getScriptProperties().setProperty('projwa_' + id, n);
+  return n;
+}
 
 /* ------------------------------------------------------------------ v1.23 store list for every project
    Master Projects tab, columns H-J (Store, Location / Branch, Logo URL), apart from the project rows.
@@ -3646,7 +3838,7 @@ function getProject_(id) {
   let storeList = [];
   try { storeList = syncProjectStores_(ss); } catch (e) { logError_(e, { where: 'store list' }); }
   const locations = readLocations_(ss).map(function (l) { const g = listings[catKey_(l.store)]; l.listed = g ? g.length : 0; return l; });
-  return Object.assign(o.project, { promoters: promoters, locations: locations, products: products, productIssues: productIssues,
+  return Object.assign(o.project, { promoters: promoters, locations: locations, products: products, productIssues: productIssues, whatsapp: projectWhatsapp_(id),
     storeList: storeList.map(function (x) { return { store: x.store, branch: x.branch }; }) });
 }
 
@@ -3801,6 +3993,7 @@ function promoterData_(projectId, ctx) {
   }
   return {
     project: { id: ctx.project.id, name: ctx.project.name }, promoter: { id: p.id, name: p.name },
+    whatsapp: projectWhatsapp_(ctx.project.id),
     locations: st.locations,
     products: st.products,
     openShift: open ? { id: open.id, date: open.date, clockIn: open.clockIn, stores: open.stores } : null,

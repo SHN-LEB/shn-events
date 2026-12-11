@@ -30,6 +30,7 @@
   }
   function share(title, text, link) { S.shareLink(title, text, link); }
   function rateText(p) {
+    if (p.rateText) return p.rateText;
     var parts = [];
     if (p.hourlyRate) parts.push(S.money(p.hourlyRate) + '/h');
     if (p.threshold == null) { if (p.commissionUnder) parts.push(S.money(p.commissionUnder) + '/unit'); }
@@ -230,6 +231,8 @@
     var link = promoLink(p.id);
     el.innerHTML = '<div class="card pr-link"><div><b>Promoter link</b> <span class="small muted">the same for everyone: each promoter signs in with their own code</span></div>' +
       '<div class="share"><code>' + S.esc(link) + '</code><button class="btn btn-ghost btn-sm" id="lkCopy">Copy</button><button class="btn btn-ghost btn-sm" id="lkShare">Share</button></div></div>' +
+      '<div class="card pr-link pr-wa"><div><b>Day summaries go to WhatsApp</b> <span class="small muted">promoters tap "Send to" after clocking out</span></div>' +
+      '<div class="share"><input class="input" id="waNum" inputmode="tel" placeholder="70 150 802" value="' + S.esc(fmtPhone(p.whatsapp || '')) + '"><button class="btn btn-ghost btn-sm" id="waSave">Save</button></div></div>' +
       '<div class="page-head" style="margin:16px 0 10px"><h2 class="section-title" style="margin:0">Promoters</h2><button class="btn btn-accent btn-sm" id="addPr">+ Add promoter</button></div>' +
       (list.length ? '<div class="pr-list">' + list.map(function (x) {
         return '<div class="card pr-card' + (x.active ? '' : ' off') + '" data-id="' + S.esc(x.id) + '">' +
@@ -244,6 +247,12 @@
         : '<div class="card empty"><p class="muted">No promoters yet. Add one here, or type them in the Promoters tab of the project sheet (from the Name column) and press ↻ at the top.</p></div>') +
       '<p class="small muted" style="margin-top:14px">A new code signs that promoter out on their phone. The link works until the project is closed. After 5 wrong codes in a row it rests for 5 minutes.</p>';
     document.getElementById('lkCopy').onclick = function () { copy(link, 'Link copied.'); };
+    document.getElementById('waSave').onclick = function () {
+      var b = this; b.disabled = true;
+      S.api('setProjectWhatsapp', { id: p.id, number: document.getElementById('waNum').value }).then(function (res) {
+        p.whatsapp = res.whatsapp; b.disabled = false; S.toast('Saved. Day summaries go to ' + (fmtPhone(res.whatsapp) || 'nobody') + '.');
+      }).catch(function (e) { b.disabled = false; S.toast(e.message, true); });
+    };
     document.getElementById('lkShare').onclick = function () { share('SHN LEB · ' + p.name, 'SHN LEB · ' + p.name + ': promoter link. Sign in with your code.', link); };
     document.getElementById('addPr').onclick = function () {
       var f = dialog('Add promoter', promoterForm(), 'Add promoter', function (box, done, fail) {
@@ -482,7 +491,7 @@
   }
 
   function dash(v) { return v ? S.num(v) : '–'; }
-  function hhmm(t) { return t ? String(t).slice(0, 5) : '–'; }
+  function hm5(t) { return t ? String(t).slice(0, 5) : '–'; }
 
   /* v1.28: one promoter's day, opened from the Day summary: status, stores and times, sales, last activity; arrows for promoter and day */
   function promoterDay(el, p) {
@@ -519,10 +528,10 @@
           .map(function (k) { return '<div class="card pd-kpi"><div class="small muted">' + k[0] + '</div><b>' + k[1] + '</b></div>'; }).join('') + '</div>' +
         '<h2 class="section-title">Shifts</h2>' +
         tbl(['Stores', 'In', 'Out', '#Hours'], d.shifts.map(function (x) {
-          return '<tr><td>' + S.esc(x.stores || '–') + '</td><td>' + hhmm(x.clockIn) + '</td><td>' + (x.open ? '<span class="ds-st in">still in</span>' : hhmm(x.clockOut)) + '</td><td class="num">' + (x.hours != null ? Number(x.hours).toFixed(2) : '–') + '</td></tr>';
+          return '<tr><td>' + S.esc(x.stores || '–') + '</td><td>' + hm5(x.clockIn) + '</td><td>' + (x.open ? '<span class="ds-st in">still in</span>' : hm5(x.clockOut)) + '</td><td class="num">' + (x.hours != null ? Number(x.hours).toFixed(2) : '–') + '</td></tr>';
         }), 'No clock-in this day.') +
         (d.storeTime.length ? '<h2 class="section-title">Time per store</h2>' + tbl(['Store', 'From', 'To', '#Hours'], d.storeTime.map(function (x) {
-          return '<tr><td>' + S.esc(x.store) + '</td><td>' + hhmm(x.from) + '</td><td>' + hhmm(x.to) + '</td><td class="num">' + Number(x.hours).toFixed(2) + '</td></tr>';
+          return '<tr><td>' + S.esc(x.store) + '</td><td>' + hm5(x.from) + '</td><td>' + hm5(x.to) + '</td><td class="num">' + Number(x.hours).toFixed(2) + '</td></tr>';
         }), '') : '') +
         '<h2 class="section-title">Sold</h2>' +
         tbl(['Game', '#Units', '#Amount'], d.games.map(function (g) { return '<tr><td>' + S.esc(g.name) + '</td><td class="num">' + S.num(g.units) + '</td><td class="num">' + S.money(g.amount) + '</td></tr>'; }), 'Nothing sold yet.') +
@@ -567,7 +576,7 @@
       var W = 1080, pad = 50, rowH = 52, F = '-apple-system, Segoe UI, Roboto, Arial, sans-serif';
       var t = d.totals;
       var lines = [];
-      d.shifts.forEach(function (x) { lines.push([x.stores || 'Shift', hhmm(x.clockIn) + ' – ' + (x.open ? 'still in' : hhmm(x.clockOut))]); });
+      d.shifts.forEach(function (x) { lines.push([x.stores || 'Shift', hm5(x.clockIn) + ' – ' + (x.open ? 'still in' : hm5(x.clockOut))]); });
       var games = d.games.map(function (g) { return [g.name, S.num(g.units)]; });
       var H = 300 + 150 + (lines.length + 1) * rowH + (games.length + 1) * rowH + 140;
       var c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -656,6 +665,7 @@
     return '<table class="' + cls + '"><thead><tr><th>Day</th><th>Time in</th><th>Time out</th><th class="num">Hours</th><th class="num">Day cost</th>' +
       '<th class="num">Games sold</th><th class="num">Commission</th><th class="num">Total</th></tr></thead><tbody>' +
       (ps.rows.length ? ps.rows.map(function (d) {
+        if (d.section) return '<tr class="ps-sec"><td colspan="8"><b>' + S.esc(d.section) + '</b>' + (d.note ? ' <span class="' + (print ? '' : 'small muted') + '">· ' + S.esc(d.note) + '</span>' : '') + '</td></tr>';
         return '<tr><td>' + S.esc(fmtDate(d.date)) + '</td><td>' + S.esc(d.timeIn || '–') + '</td><td>' + (d.timeOut ? S.esc(d.timeOut) : (d.open ? '<span class="' + (print ? '' : 'neg') + '">Not clocked out</span>' : '–')) + '</td>' +
           '<td class="num">' + h(d.hours) + '</td><td class="num">' + m(d.hourCost) + '</td><td class="num">' + S.num(d.units) + '</td>' +
           '<td class="num">' + m(d.commission) + '</td><td class="num"><b>' + m(d.total) + '</b></td></tr>';
@@ -667,7 +677,7 @@
 
   function slipPeriod(ps) {
     return ps.from || ps.to ? (ps.from ? fmtDate(ps.from) : 'Start') + ' – ' + (ps.to ? fmtDate(ps.to) : 'today')
-      : (ps.rows.length ? fmtDate(ps.rows[0].date) + ' – ' + fmtDate(ps.rows[ps.rows.length - 1].date) : '');
+      : (ps.rows.length ? (function () { var r = ps.rows.filter(function (x) { return x.date; }).map(function (x) { return x.date; }).sort(); return r.length ? fmtDate(r[0]) + ' – ' + fmtDate(r[r.length - 1]) : ''; })() : '');
   }
 
   /* the payslip as a picture, shared to WhatsApp (or any app) from the phone's share menu */
@@ -745,6 +755,12 @@
       };
       drawRow(cols.map(function (cc) { return cc[0]; }), { bg: '#ece5db', color: '#5e5852', size: 22, bold: true });
       ps.rows.forEach(function (d, i) {
+        if (d.section) {
+          x.fillStyle = '#231F20'; x.fillRect(pad - 12, y, W - 2 * pad + 24, rowH);
+          x.fillStyle = '#fff'; x.font = '700 26px ' + F; x.fillText(d.section, pad, y + rowH / 2 + 9);
+          if (d.note) { x.textAlign = 'right'; x.fillStyle = '#c9c3bd'; x.font = '22px ' + F; x.fillText(d.note, W - pad, y + rowH / 2 + 8); x.textAlign = 'left'; }
+          y += rowH; return;
+        }
         drawRow([fmtDate(d.date), d.timeIn || '–', d.timeOut || (d.open ? 'not out' : '–'), d.hours.toFixed(2), money2(d.hourCost), S.num(d.units), money2(d.commission), money2(d.total)],
           { bg: i % 2 ? '#fbf8f4' : '#fff', boldLast: true, colors: { 2: d.timeOut ? null : '#b42318' } });
       });
@@ -771,7 +787,7 @@
       '.head{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #EB5C24;padding-bottom:10px;margin-bottom:14px}.head img{height:42px}.sub{color:#666}' +
       'table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1px solid #e6e1da;text-align:left;white-space:nowrap}th{background:#f6f1ea;font-size:11px}' +
       '.num{text-align:right}tfoot td{font-weight:700;border-top:2px solid #231F20;font-size:13px}tfoot td:last-child{color:#EB5C24;font-size:15px}' +
-      '.pay{margin-top:16px;font-size:15px}.pay b{font-size:20px;color:#EB5C24}@media print{body{margin:12mm}button{display:none}}</style></head><body>' +
+      '.ps-sec td{background:#231F20;color:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pay{margin-top:16px;font-size:15px}.pay b{font-size:20px;color:#EB5C24}@media print{body{margin:12mm}button{display:none}}</style></head><body>' +
       '<div class="head"><div><div class="sub">SHN LEB · ' + (ps.footer === 'SHN LEB Events' ? 'Staff' : 'Promoter') + ' payslip</div><h1>' + S.esc(ps.promoter.name) + '</h1><div class="sub">' + S.esc(ps.project) + (period ? ' · ' + S.esc(period) : '') + '</div></div><img src="' + logo + '" alt="SHN"></div>' +
       '<p class="sub">Pay: ' + S.esc(rateText(ps.promoter)) + '</p>' + slipTable(ps, true) +
       '<p class="pay">Total pay: <b>' + usd2(ps.totals.total) + '</b></p>' +
@@ -1050,7 +1066,7 @@
     var pend = s.dirty || !s.sentIn;
     P.root.innerHTML =
       '<div class="pm-bar"><div class="pm-since">In since <b>' + hhmm(s.clockIn) + '</b> <span class="sync ' + (pend ? 'warn' : 'good') + '" id="pmSync">' + (pend ? 'On phone' : 'Sent') + '</span></div>' +
-      '<button class="btn btn-ghost btn-sm" id="pmOut">Clock out</button></div>' +
+      '<div class="pm-bar-btns"><button class="btn btn-ghost btn-sm" id="pmShare">Share</button><button class="btn btn-ghost btn-sm" id="pmOut">Clock out</button></div></div>' +
       '<div class="pm-tabs" role="tablist">' + locs.map(function (l) {
         var i = colorOf(l.id);
         return '<button class="pm-tab' + (l.id === s.active ? ' active' : '') + '" role="tab" data-t="' + S.esc(l.id) + '" style="--tc:' + TAB_COLORS[i] + ';--ti:' + TAB_INK[i] + '">' +
@@ -1084,6 +1100,17 @@
     if (act && act.scrollIntoView) act.scrollIntoView({ block: 'nearest', inline: 'center' });
     document.getElementById('pmAdd').onclick = function () { addStore(); };
     document.getElementById('pmOut').onclick = function () { clockOut(); };
+    document.getElementById('pmShare').onclick = function () {
+      var n = shift();
+      var wrap = document.createElement('div');
+      wrap.className = 'dialog-backdrop';
+      wrap.innerHTML = '<div class="card dialog"><h2>Share your day so far</h2><p class="muted">' + S.esc(summaryText(daySummary(n)).split('\n').slice(3, 5).join(' · ')) + '</p>' +
+        shareButtons(n) + '<div class="dialog-actions"><button class="btn btn-ghost" data-x>Close</button></div></div>';
+      document.body.appendChild(wrap);
+      wrap.querySelector('[data-x]').onclick = function () { wrap.remove(); };
+      wrap.addEventListener('click', function (e) { if (e.target === wrap) wrap.remove(); });
+      wireShare(n);
+    };
     var hb = document.getElementById('pmHere');
     if (hb) hb.onclick = function () {
       var n = shift();
@@ -1189,14 +1216,127 @@
     };
   }
 
+  function fmtPhone(n) { n = String(n || '').replace(/[^0-9+]/g, ''); return n.length === 8 ? n.slice(0, 2) + ' ' + n.slice(2, 5) + ' ' + n.slice(5) : n; }
+  function waNumber(n) { n = String(n || '').replace(/[^0-9]/g, '').replace(/^00/, ''); if (!n) return ''; if (n.length <= 8) n = '961' + n.replace(/^0/, ''); return n; }
+
+  /* v1.30: the promoter's day as a picture and as text, from what's on the phone (after clock-out, or during the day) */
+  function daySummary(s) {
+    var locs = P.data.locations || [], prods = P.data.products || [];
+    var nameOf = function (ref) { var x = prods.filter(function (p) { return p.ref === ref; })[0]; return x ? x.name : ref; };
+    var units = 0, act = 0, by = {}, stores = [];
+    Object.keys(s.counts || {}).forEach(function (l) {
+      var c = s.counts[l], here = 0;
+      Object.keys(c).forEach(function (r) {
+        if (r === '_act') { act += c[r]; here += c[r]; return; }
+        units += c[r]; here += c[r]; by[r] = (by[r] || 0) + c[r];
+      });
+      var loc = locs.filter(function (x) { return x.id === l; })[0];
+      if (loc && (here || s.locations.indexOf(l) >= 0)) stores.push(storeLabel(loc));
+    });
+    (s.locations || []).forEach(function (l) { var loc = locs.filter(function (x) { return x.id === l; })[0]; if (loc && stores.indexOf(storeLabel(loc)) < 0) stores.push(storeLabel(loc)); });
+    var top = Object.keys(by).sort(function (a, b) { return by[b] - by[a]; }).slice(0, 3).map(function (r) { return { name: nameOf(r), units: by[r] }; });
+    return { project: P.data.project.name, name: P.data.promoter.name, date: (function (t) { return t.getFullYear() + '-' + ('0' + (t.getMonth() + 1)).slice(-2) + '-' + ('0' + t.getDate()).slice(-2); })(new Date(s.clockIn)), clockIn: hhmm(s.clockIn), out: s.out ? hhmm(s.out.at) : '',
+      units: units, act: act, stores: stores, top: top, note: s.out ? s.out.note : '' };
+  }
+  function summaryText(d) {
+    return 'SHN LEB · ' + d.project + '\n' + d.name + ' · ' + fmtDate(d.date) + '\n' +
+      'In ' + d.clockIn + (d.out ? ' · out ' + d.out : ' · still in') + '\n' +
+      'People activated: ' + (d.act || '–') + '\nGames sold: ' + (d.units || '–') + '\n' +
+      (d.stores.length ? 'Stores: ' + d.stores.join(', ') + '\n' : '') +
+      (d.top.length ? 'Top games: ' + d.top.map(function (g) { return g.name + ' (' + g.units + ')'; }).join(', ') + '\n' : '') +
+      (d.note ? 'Note: ' + d.note : '');
+  }
+  function drawDaySummary(d) {
+    var logoP = slipLogo ? Promise.resolve(slipLogo) : new Promise(function (res) {
+      var im = new Image(); im.onload = function () { slipLogo = im; res(im); }; im.onerror = function () { res(null); }; im.src = 'assets/logo-white.png';
+    });
+    return logoP.then(function (logo) {
+      var W = 1080, pad = 56, F = '-apple-system, Segoe UI, Roboto, Arial, sans-serif';
+      var c = document.createElement('canvas'), x = c.getContext('2d');
+      x.font = '26px ' + F;
+      var wrapLines = function (t, w) {
+        var out = [], line = '';
+        String(t || '').split(/\s+/).forEach(function (word) { var n = line ? line + ' ' + word : word; if (x.measureText(n).width > w && line) { out.push(line); line = word; } else line = n; });
+        if (line) out.push(line);
+        return out.slice(0, 8);
+      };
+      var noteLines = d.note ? wrapLines(d.note, W - pad * 2 - 40) : [];
+      var H = 180 + 160 + 170 + (d.stores.length ? 110 : 0) + (d.top.length ? 70 + d.top.length * 52 : 0) + (noteLines.length ? 90 + noteLines.length * 38 : 0) + 70;
+      c.width = W; c.height = H;
+      x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+      x.fillStyle = '#1d1d1f'; x.fillRect(0, 0, W, 170);
+      if (logo) { var lh = 66, lw = logo.width * lh / logo.height; x.drawImage(logo, pad, 52, lw, lh); }
+      x.textAlign = 'right'; x.fillStyle = '#fff'; x.font = '600 30px ' + F; x.fillText(d.project, W - pad, 80);
+      x.font = '24px ' + F; x.fillStyle = '#c9c9cf'; x.fillText(fmtDate(d.date), W - pad, 120);
+      x.textAlign = 'left'; x.fillStyle = '#1d1d1f'; x.font = '700 46px ' + F; x.fillText(d.name, pad, 245);
+      x.font = '26px ' + F; x.fillStyle = '#6b6b73'; x.fillText('In ' + d.clockIn + (d.out ? '  ·  Out ' + d.out : '  ·  still in'), pad, 290);
+      var kw = (W - pad * 2 - 20) / 2, y = 330;
+      [['People activated', d.act], ['Games sold', d.units]].forEach(function (k, i) {
+        var kx = pad + i * (kw + 20);
+        x.fillStyle = i ? '#fdeee6' : '#f4f2ee'; x.fillRect(kx, y, kw, 140);
+        x.fillStyle = '#6b6b73'; x.font = '24px ' + F; x.fillText(k[0], kx + 24, y + 44);
+        x.fillStyle = i ? '#EB5C24' : '#1d1d1f'; x.font = '700 60px ' + F; x.fillText(k[1] ? String(k[1]) : '–', kx + 24, y + 112);
+      });
+      y += 200;
+      var head = function (t) { x.fillStyle = '#EB5C24'; x.font = '700 22px ' + F; x.fillText(t.toUpperCase(), pad, y); y += 44; };
+      if (d.stores.length) { head('Stores'); x.fillStyle = '#1d1d1f'; x.font = '26px ' + F; x.fillText(d.stores.join(' · ').slice(0, 80), pad, y); y += 66; }
+      if (d.top.length) {
+        head('Top games');
+        d.top.forEach(function (g, i) {
+          x.fillStyle = '#1d1d1f'; x.font = '26px ' + F; x.textAlign = 'left';
+          var nm = (i + 1) + '. ' + g.name; while (x.measureText(nm).width > W - pad * 2 - 120 && nm.length > 4) nm = nm.slice(0, -2);
+          x.fillText(nm, pad, y); x.textAlign = 'right'; x.font = '600 26px ' + F; x.fillText(String(g.units), W - pad, y); x.textAlign = 'left';
+          y += 52;
+        });
+        y += 18;
+      }
+      if (noteLines.length) {
+        head('Note of the day');
+        x.fillStyle = '#f4f2ee'; x.fillRect(pad, y - 34, W - pad * 2, noteLines.length * 38 + 30);
+        x.fillStyle = '#1d1d1f'; x.font = '26px ' + F;
+        noteLines.forEach(function (l) { x.fillText(l, pad + 20, y); y += 38; });
+      }
+      return new Promise(function (res) { c.toBlob(res, 'image/png'); });
+    });
+  }
+  function shareDay(s, btn) {
+    var d = daySummary(s), text = summaryText(d);
+    btn.disabled = true;
+    drawDaySummary(d).then(function (blob) {
+      var name = 'SHN LEB day - ' + d.name + ' - ' + d.date + '.png';
+      var file = null;
+      try { file = new File([blob], name, { type: 'image/png' }); } catch (e) { file = null; }
+      if (!S.isDesktop() && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        return navigator.share({ files: [file], text: text }).catch(function (err) { if (err && err.name !== 'AbortError') S.pictureDialog({ title: 'Day summary', blob: blob, name: name, text: text }); });
+      }
+      S.pictureDialog({ title: 'Day summary', blob: blob, name: name, text: text });
+    }).catch(function () { S.toast('Could not make the picture.', true); }).then(function () { btn.disabled = false; });
+  }
+  function sendTo(s) {
+    var n = waNumber(P.data.whatsapp);
+    var text = summaryText(daySummary(s));
+    window.open((n ? 'https://wa.me/' + n : 'https://wa.me/') + '?text=' + encodeURIComponent(text), '_blank');
+  }
+  function shareButtons(s) {
+    var n = P.data.whatsapp;
+    return '<div class="pm-share"><button class="btn btn-accent btn-big btn-block" id="pmPic">Share picture</button>' +
+      (n ? '<button class="btn btn-wa btn-big btn-block" id="pmWa">Send to ' + S.esc(fmtPhone(n)) + ' on WhatsApp</button>' : '') + '</div>';
+  }
+  function wireShare(s) {
+    var a = document.getElementById('pmPic'); if (a) a.onclick = function () { shareDay(s, a); };
+    var b = document.getElementById('pmWa'); if (b) b.onclick = function () { sendTo(s); };
+  }
+
   function screenDone(s) {
     var sent = s.done;
     P.root.innerHTML = '<div class="co"><h2 class="pm-title">' + (sent ? 'Clocked out' : 'Clocking out…') + '</h2><section class="co-card center">' +
       '<p>In ' + hhmm(s.clockIn) + ' · out ' + hhmm(s.out.at) + '</p>' +
       (s.out.units != null ? '<p><b>' + s.out.units + '</b> units sold · <b>' + s.out.act + '</b> people activated</p>' : '') +
-      (sent ? '<p class="muted">Thank you! Everything is saved.</p><button class="btn btn-accent btn-big btn-block" id="again">Clock in again</button>'
+      (sent ? '<p class="muted">Thank you! Everything is saved.</p>'
         : '<p class="muted">Sending… keep this page open with internet. It is saved on this phone in the meantime.</p><button class="btn btn-ghost btn-block" id="retryOut">Try again now</button>') +
-      '</section></div>';
+      '</section><section class="co-card"><h3>Share your day</h3>' + shareButtons(s) + '</section>' +
+      (sent ? '<button class="btn btn-ghost btn-big btn-block" id="again">Clock in again</button>' : '') + '</div>';
+    wireShare(s);
     var a = document.getElementById('again');
     if (a) a.onclick = function () { setShift(null); route(); };
     var r = document.getElementById('retryOut');
@@ -1249,7 +1389,13 @@
     return flushing;
   }
 
+  function promoWaiting() {
+    if (!P || !P.token) return 0;
+    var s = shift();
+    return s && !s.done && (s.dirty || !s.sentIn || s.out) ? 1 : 0;
+  }
   window.SHN_PROMO = {
+    busy: function () { return !!document.querySelector('.dialog-backdrop'); }, waiting: promoWaiting, flushNow: function () { return P && P.token ? flush() : Promise.resolve(); },
     admin: admin, promoter: promoter, reset: function () { st.projects = null; st.project = null; st.report = null; },
     slip: { table: function (ps, pr) { S = S || window.SHN; preloadSlipLogo(); return slipTable(ps, pr); }, pdf: function (ps) { S = S || window.SHN; slipPdf(ps); },
       share: function (ps) { S = S || window.SHN; slipShare(ps); }, rateText: function (p) { S = S || window.SHN; return rateText(p); } }

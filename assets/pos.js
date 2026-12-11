@@ -33,6 +33,9 @@
   }
 
   /* ---------------- money */
+  /* v1.30: "Sold by" can hold several names; kept as "Maya + Rami" (the commission is shared) */
+  function sellersOf(pos) { return String(pos.seller || '').split(' + ').filter(Boolean); }
+  function setSellers(pos, list) { pos.seller = list.join(' + '); }
   function r2(n) { return Math.round(n * 100) / 100; }
   function parseNum(v) {
     var n = parseFloat(String(v == null ? '' : v).replace(/[^0-9.]/g, ''));
@@ -239,7 +242,7 @@
       pos.preview = false;
       save(dataKey(pos.eventId), res.pos);
       if (!pos.admin) staffTopbar(pos.eventId, res.pos.event.name);
-      if (pos.data.staff.indexOf(pos.seller) < 0) pos.seller = '';
+      setSellers(pos, sellersOf(pos).filter(function (n) { return pos.data.staff.indexOf(n) >= 0; }));
       if (pos.view === 'checkout') update(pos); else if (pos.view === 'products' || pos.view === 'home') render(pos); else drawSync(pos);
       warmPictures(res.pos.products);
     }).catch(function (err) {
@@ -1058,7 +1061,7 @@
     var pay = pos.pay;
     var open = openShiftNames(pos);
     var sellers = d.staff.filter(function (n) { return open[n]; });
-    if (pos.seller && sellers.indexOf(pos.seller) < 0) pos.seller = '';
+    setSellers(pos, sellersOf(pos).filter(function (n) { return sellers.indexOf(n) >= 0; }));
     if (!pos.seller && sellers.length === 1) pos.seller = sellers[0];
     document.body.classList.add('pos-checkout');
 
@@ -1105,9 +1108,9 @@
       '<div class="small muted cashf-hint">LBP change is rounded to ' + S.num(d.lbpStep || 5000) + '. Tap the notes you hand back.</div>' +
       '</section>' +
 
-      '<section class="co-card"><h3>Sold by <span class="req">required</span></h3>' +
+      '<section class="co-card"><h3>Sold by <span class="req">required</span>' + (sellers.length > 1 ? ' <span class="opt">tap more than one to share the commission</span>' : '') + '</h3>' +
       '<div class="sellers">' + sellers.map(function (n) {
-        return '<button class="seller' + (pos.seller === n ? ' active' : '') + '" data-seller="' + S.esc(n) + '">' + S.esc(n) + '</button>';
+        return '<button class="seller' + (sellersOf(pos).indexOf(n) >= 0 ? ' active' : '') + '" data-seller="' + S.esc(n) + '">' + S.esc(n) + '</button>';
       }).join('') + '<button class="seller add" id="coClockIn">+ Clock in</button></div>' +
       (sellers.length ? '' : '<div class="small muted" style="margin-top:6px">Nobody is clocked in yet.</div>') +
       '</section>' +
@@ -1128,13 +1131,15 @@
     Array.prototype.forEach.call(root.querySelectorAll('[data-pct]'), function (b) { b.onclick = function () { openItemDiscount(pos, b.getAttribute('data-pct')); }; });
     Array.prototype.forEach.call(root.querySelectorAll('[data-seller]'), function (b) {
       b.onclick = function () {
-        pos.seller = b.getAttribute('data-seller');
-        Array.prototype.forEach.call(root.querySelectorAll('[data-seller]'), function (x) { x.classList.toggle('active', x === b); });
+        var n = b.getAttribute('data-seller'), list = sellersOf(pos), i = list.indexOf(n);
+        if (i >= 0) list.splice(i, 1); else list.push(n);
+        setSellers(pos, list);
+        b.classList.toggle('active', i < 0);
         clearErr();
       };
     });
     $('#coClockIn').onclick = function () {
-      openStaff(pos, function (name, dir) { if (dir === 'in') pos.seller = name; renderCheckout(pos); });
+      openStaff(pos, function (name, dir) { if (dir === 'in' && sellersOf(pos).indexOf(name) < 0) setSellers(pos, sellersOf(pos).concat([name])); renderCheckout(pos); });
     };
     $('#coOrderDisc').onclick = function () { openOrderDiscount(pos); };
     $('#coNote').oninput = function () { pos.note = this.value; };
@@ -1630,7 +1635,7 @@
           return;
         }
         clockNow(pos, name, dir, noteEl ? noteEl.value.trim() : '');
-        if (dir === 'out' && pos.seller === name) pos.seller = '';
+        if (dir === 'out') setSellers(pos, sellersOf(pos).filter(function (n) { return n !== name; }));
         S.toast(name + (dir === 'in' ? ' clocked in.' : ' clocked out.'));
         after(name, dir);
       };
@@ -1711,7 +1716,15 @@
     var miss = dayReminders(pos);
     return '<div id="dayBannerSlot">' + (miss.length ? '<div class="day-banner"><b>To do:</b> ' + miss.map(function (m) {
       return '<button class="link-btn" data-dayfix="' + m[0] + '">' + m[1] + '</button>';
-    }).join(' · ') + '</div>' : '') + '</div>';
+    }).join(' · ') + '</div>' : '') +
+      (countDraftOpen(pos) ? '<button class="day-banner count-draft" data-dayfix="count"><b>Inventory count not submitted</b> · Tap to continue and submit</button>' : '') + '</div>';
+  }
+  /* v1.30: a stock count typed in but not submitted yet (kept on the phone until Submit count) */
+  function countDraftOpen(pos) {
+    if (!pos.data || pos.preview || pos.admin || pos.view === 'count') return false;
+    var st = pos.countState || load('shn-countdraft-' + pos.eventId, null);
+    if (!st || !st.values) return false;
+    return Object.keys(st.values).some(function (r) { var v = st.values[r] || {}; return (v.s !== '' && v.s != null) || (v.d !== '' && v.d != null); });
   }
   function wireBanner(pos, root) {
     Array.prototype.forEach.call(root.querySelectorAll('[data-dayfix]'), function (b) {
@@ -2024,7 +2037,13 @@
     var revealed = st.checks >= MAX_CHECKS;
     var filtering = !!flags && !st.showAll;
     var nFlag = flags ? Object.keys(flags).length : 0;
-    var expS = function (p) { return p.live - (pend[p.ref] || 0); };
+    var expNow = function (p) { return p.live - (pend[p.ref] || 0); };
+    // v1.30: what was expected when the box was filled in; games sold after that are not a variance
+    st.exp = st.exp || {};
+    var expS = function (p) { return st.exp[p.ref] != null ? st.exp[p.ref] : expNow(p); };
+    var soldSince = function (p) { return st.exp[p.ref] != null ? Math.max(0, st.exp[p.ref] - expNow(p)) : 0; };
+    var blankS = function (p) { var v = st.values[p.ref] || {}; return v.s === '' || v.s == null; };
+    var blankD = function (p) { var v = st.values[p.ref] || {}; return !!p.demo && (v.d === '' || v.d == null); };
     var diffTxt = function (n) { return (n > 0 ? '+' : '') + n; };
     var banner = '';
     if (flags) {
@@ -2032,12 +2051,14 @@
         ? '<div class="ct-banner bad"><b>' + nFlag + (nFlag === 1 ? ' game doesn\'t' : ' games don\'t') + ' match.</b> ' +
           (revealed ? 'The differences are shown and the counts are locked. Write a note on what is wrong, then save.'
             : 'Count ' + (nFlag === 1 ? 'it' : 'them') + ' again (red box), then press Check again. Check ' + st.checks + ' of ' + MAX_CHECKS + '.') + '</div>'
-        : '<div class="ct-banner ok"><b>✓ Everything you counted matches.</b> Save the count.</div>';
+        : '<div class="ct-banner ok"><b>✓ Everything matches.</b> Submit the count.</div>';
     }
     root.innerHTML = '<div class="co count-page">' + pageTop(pos, 'Stock count') +
       '<section class="co-card">' + purposeHtml(pos, st.purpose, 'stock') +
-      '<div class="count-tools"><button class="btn btn-ghost" id="countScan">' + ICONS.scan + ' Scan</button>' +
-      (flags ? '<button class="link-btn" id="ctAll">' + (st.showAll ? 'Show only the games to recount' : 'Show all games') + '</button>' : '') + '</div></section>' +
+      '<div class="search-wrap ct-search"><input class="input" id="ctSearch" type="search" placeholder="Search a game, ref code or barcode" value="' + S.esc(pos.ctQuery || '') + '" autocomplete="off" enterkeyhint="search">' +
+      '<button class="scan-btn" id="countScan" type="button" aria-label="Scan to count" title="Scan to count">' + ICONS.scan + '</button></div>' +
+      '<div class="count-tools">' + (flags ? '<button class="link-btn" id="ctAll">' + (st.showAll ? 'Show only the games to recount' : 'Show all games') + '</button>' : '') +
+      (revealed ? '' : '<button class="link-btn" id="ctZero">Fill blanks with 0</button>') + '</div></section>' +
       banner +
       '<section class="co-card"><table class="count-tbl"><thead><tr><th>Product</th><th>Stock</th><th>Demo</th><th>Refill</th></tr></thead><tbody>' +
       prods.map(function (p, i) {
@@ -2046,7 +2067,7 @@
         var lock = revealed && !!f;
         var rq = refills[p.ref];
         var box = function (k, val, on) {
-          var cls = 'input ct-in' + (f && f[k] ? ' ct-red' : '');
+          var cls = 'input ct-in' + (f && f[k] ? ' ct-red' : '') + (val === '' || val == null ? ' ct-blank' : '');
           return '<input class="' + cls + '" data-k="' + k + '" data-i="' + i + '" inputmode="numeric" enterkeyhint="next" value="' + S.esc(val == null ? '' : val) + '"' + (lock ? ' disabled' : '') + '>' +
             (lock && f[k] ? '<div class="ct-diff">' + diffTxt(Number(val) - (k === 's' ? expS(p) : (p.demo || 0))) + '</div>' : '');
         };
@@ -2059,8 +2080,10 @@
       '<p class="small muted" style="margin:8px 0 0">Stock: the boxes you count on the stand (not the demo units). Refill: how many more you need, sent to your manager when the day is closed.</p></section>' +
       '<section class="co-card"><h3>Counted by <span class="req">required</span></h3><div id="countWho">' + multiPicker(pos, st.by, 'countNames') + '</div></section>' +
       '<div id="countErr"></div>' +
-      (revealed ? '' : '<button class="btn btn-ghost btn-big btn-block" id="countCheck">' + (flags ? 'Check again' : 'Check for variances') + '</button>') +
-      '<button class="btn btn-accent btn-big btn-block" id="countSave" style="margin-top:10px">Save count</button></div>';
+      (revealed ? '' : '<button class="btn btn-accent btn-big btn-block" id="countCheck">' + (flags ? 'Check again' : 'Check for variances') + '</button>') +
+      '<div class="ct-btns"><button class="btn btn-ghost btn-big" id="countKeep">Save</button>' +
+      '<button class="btn ' + (revealed || (flags && !nFlag) ? 'btn-accent' : 'btn-ghost') + ' btn-big" id="countSave">Submit count</button></div>' +
+      '<p class="small muted" style="text-align:center;margin:8px 0 0">Your numbers stay on this phone until you submit, even if you leave this page.</p></div>';
     wireTop(pos, root);
     wirePurpose(root, st);
     function keep() { save('shn-countdraft-' + pos.eventId, st); }
@@ -2095,6 +2118,8 @@
         }
         st.values[ref] = st.values[ref] || {};
         st.values[ref][inp.getAttribute('data-k')] = inp.value;
+        if (inp.getAttribute('data-k') === 's') { var pp = product(pos, ref); if (inp.value === '') delete st.exp[ref]; else if (pp && st.exp[ref] == null) st.exp[ref] = expNow(pp); }
+        inp.classList.toggle('ct-blank', inp.value === '');
         keep();
       });
       inp.addEventListener('keydown', function (e) {
@@ -2118,6 +2143,7 @@
           if (revealed && flags && flags[ref]) { S.toast('This game is locked after 3 checks.', true); return; }
           st.values[ref] = st.values[ref] || {};
           st.values[ref].s = v.s;
+          var pp = product(pos, ref); if (pp && st.exp[ref] == null) st.exp[ref] = expNow(pp);
           if (v.d !== undefined) st.values[ref].d = v.d;
           keep();
           var tr = row(ref);
@@ -2144,47 +2170,98 @@
         var v = st.values[ref]; return (v.s !== '' && v.s != null) || (v.d !== '' && v.d != null);
       });
     }
-    var chk = root.querySelector('#countCheck');
-    if (chk) chk.onclick = function () {
-      var refs = counted();
-      if (!refs.length) { root.querySelector('#countErr').innerHTML = '<div class="form-error">Enter at least one quantity first.</div>'; return; }
+    // v1.30: a blank box counts as 0
+    var num0 = function (x) { return x === '' || x == null ? 0 : Number(x); };
+    var blanks = function () { return prods.filter(function (p) { return blankS(p) || blankD(p); }); };
+    var search = root.querySelector('#ctSearch');
+    var filterRows = function () {
+      var q = (pos.ctQuery || '').trim().toLowerCase(), code = normCode(q);
+      Array.prototype.forEach.call(root.querySelectorAll('.count-tbl tbody tr'), function (tr) {
+        var p = product(pos, tr.getAttribute('data-ref'));
+        var f = flags && flags[tr.getAttribute('data-ref')];
+        var hit = !q || (p && (p.name.toLowerCase().indexOf(q) >= 0 || String(p.ref).toLowerCase().indexOf(q) >= 0 || (p.barcodes || []).some(function (b) { return normCode(b) === code; })));
+        tr.hidden = !hit || (filtering && !f && !q);
+      });
+    };
+    search.oninput = function () { pos.ctQuery = this.value; filterRows(); };
+    search.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      var hit = byBarcode(pos, search.value) || prods.filter(function (p) { return !row(p.ref).hidden; })[0];
+      if (hit) { var tr = row(hit.ref), i = tr && tr.querySelector('[data-k="s"]'); if (i && !i.disabled) { i.focus(); i.select(); } }
+    });
+    if (pos.ctQuery) filterRows();
+    var zero = root.querySelector('#ctZero');
+    if (zero) zero.onclick = function () {
+      var b = blanks();
+      if (!b.length) { S.toast('No blank boxes.'); return; }
+      b.forEach(function (p) {
+        if (revealed && flags && flags[p.ref]) return;
+        st.values[p.ref] = st.values[p.ref] || {};
+        if (blankS(p)) { st.values[p.ref].s = '0'; st.exp[p.ref] = expNow(p); }
+        if (blankD(p)) st.values[p.ref].d = '0';
+      });
+      keep(); renderCount(pos);
+      S.toast(b.length + (b.length === 1 ? ' game set to 0.' : ' games set to 0.'));
+    };
+    function runCheck() {
       if (!st.first) { // the first count, kept as it was typed
         st.first = {};
-        refs.forEach(function (ref) { st.first[ref] = { s: st.values[ref].s, d: st.values[ref].d }; });
+        counted().forEach(function (ref) { st.first[ref] = { s: st.values[ref].s, d: st.values[ref].d }; });
       }
       var f = {};
-      refs.forEach(function (ref) {
-        var p = product(pos, ref), v = st.values[ref];
-        if (!p) return;
+      prods.forEach(function (p) {
+        var v = st.values[p.ref] || {};
         var bad = {};
-        if (v.s !== '' && v.s != null && Number(v.s) !== expS(p)) bad.s = true;
-        if (v.d !== '' && v.d != null && Number(v.d) !== (p.demo || 0)) bad.d = true;
-        if (bad.s || bad.d) f[ref] = bad;
+        if (num0(v.s) !== expS(p)) bad.s = true;
+        if (p.demo && num0(v.d) !== (p.demo || 0)) bad.d = true;
+        if (bad.s || bad.d) f[p.ref] = bad;
       });
       st.flags = f; st.checks += 1; st.showAll = false;
+      pos.ctQuery = '';
       keep();
       renderCount(pos);
       window.scrollTo(0, 0);
+    }
+    var chk = root.querySelector('#countCheck');
+    if (chk) chk.onclick = function () {
+      if (!counted().length) { root.querySelector('#countErr').innerHTML = '<div class="form-error">Enter at least one quantity first.</div>'; return; }
+      var b = blanks();
+      if (!b.length) return runCheck();
+      var m = modal('<div class="pay-head"><h2>' + b.length + (b.length === 1 ? ' game is' : ' games are') + ' blank</h2></div>' +
+        '<p>Blank boxes count as <b>0</b>.</p><div class="ct-blanklist">' + b.slice(0, 12).map(function (p) { return '<div>' + S.esc(p.name) + '</div>'; }).join('') +
+        (b.length > 12 ? '<div class="muted">and ' + (b.length - 12) + ' more</div>' : '') + '</div>' +
+        '<div class="co-btns"><button class="btn btn-accent btn-big" data-go="1">Check anyway</button><button class="btn btn-ghost btn-big" data-close>Go back</button></div>');
+      m.el.querySelector('[data-go]').onclick = function () { m.close(); runCheck(); };
     };
+    root.querySelector('#countKeep').onclick = function () { keep(); S.toast('Saved ✓ You can leave and come back to it.'); };
     root.querySelector('#countSave').onclick = function () {
-      var refs = counted();
-      var lines = refs.map(function (ref) {
-        var v = st.values[ref], fr = (st.first && st.first[ref]) || null;
+      // v1.30: every game is sent; a blank box is 0
+      var lines = counted().length ? prods.map(function (p) {
+        var v = st.values[p.ref] || {}, fr = (st.first && st.first[p.ref]) || null;
         var num = function (x) { return x === '' || x == null ? '' : Number(x); };
-        return { ref: ref, sellable: num(v.s), demo: num(v.d),
-          firstSellable: fr ? num(fr.s) : '', firstDemo: fr ? num(fr.d) : '', note: st.notes[ref] || '' };
-      });
+        return { ref: p.ref, sellable: num0(v.s), demo: p.demo ? num0(v.d) : num(v.d), soldSince: soldSince(p),
+          firstSellable: fr ? num(fr.s) : '', firstDemo: fr ? num(fr.d) : '', note: st.notes[p.ref] || '' };
+      }) : [];
       var err = !lines.length ? 'Enter at least one quantity.' : !st.by.length ? 'Tap who counted.' : '';
       if (err) { root.querySelector('#countErr').innerHTML = '<div class="form-error">' + S.esc(err) + '</div>'; return; }
+      var nb = blanks().length;
+      var m = modal('<div class="pay-head"><h2>Submit stock count now?</h2></div>' +
+        '<p>The count is sent to the office and all the boxes are emptied.' + (nb ? ' <b>' + nb + (nb === 1 ? ' blank game counts' : ' blank games count') + ' as 0.</b>' : '') + '</p>' +
+        '<div class="co-btns"><button class="btn btn-accent btn-big" data-go="1">Submit</button><button class="btn btn-ghost btn-big" data-close>Cancel</button></div>');
+      m.el.querySelector('[data-go]').onclick = function () { m.close(); submit(lines); };
+    };
+    function submit(lines) {
       var count = { id: 'K' + newSaleId().slice(1), countedBy: st.by.join(', '), purpose: purposeOf(pos, st.purpose, 'stock'), lines: lines, checks: st.checks,
         clientTime: new Date().toISOString() };
       enqueue(pos, { qid: count.id, type: 'count', count: count });
       pos.countState = null;
       drop('shn-countdraft-' + pos.eventId);
-      S.toast('Count saved: ' + lines.length + ' product' + (lines.length === 1 ? '' : 's') + '.');
+      pos.ctQuery = '';
+      S.toast('Count submitted: ' + lines.length + ' product' + (lines.length === 1 ? '' : 's') + '.');
       backFromStep(pos);
       flush(pos);
-    };
+    }
   }
 
   /* ---------------- cash count page (banknotes) + handovers */
@@ -2612,7 +2689,8 @@
         (s.lines || []).forEach(function (l) { units += l.qty; });
         Object.keys(s.returned || {}).forEach(function (r) { back += s.returned[r]; });
       }
-      return '<div class="sale-row' + (s.void ? ' voided' : '') + (isReturn ? ' is-return' : '') + '"><div class="sr-main">' + head +
+      var qtext = [s.seller || '', s.method || '', String(s.total || '')].concat((s.lines || []).map(function (l) { var p = l.ref ? product(pos, l.ref) : null; return (l.name || '') + ' ' + (l.ref || '') + ' ' + (p && p.barcodes ? p.barcodes.join(' ') : ''); })).join(' ').toLowerCase();
+      return '<div class="sale-row' + (s.void ? ' voided' : '') + (isReturn ? ' is-return' : '') + '" data-q="' + S.esc(qtext) + '"><div class="sr-main">' + head +
         '<div class="small muted">' + S.esc((s.date || '') + ' ' + (s.time || '')) + '</div>' + itemsHtml(s.lines || []) +
         (back ? '<div class="small tag-ret">' + back + ' of ' + units + ' item' + (units === 1 ? '' : 's') + ' returned</div>' : '') +
         (s.void ? '<div class="small neg">Cancelled: ' + S.esc(s.voidReason) + '</div>' : '') + '</div>' + (extra || '') + '</div>';
@@ -2629,6 +2707,8 @@
     }
     var m = modal(
       '<div class="pay-head"><h2>Recent sales</h2><button class="link-btn" data-close>Close</button></div>' +
+      '<div class="search-wrap rs-search"><input class="input" id="rsSearch" type="search" placeholder="Search a game, seller or amount" autocomplete="off" enterkeyhint="search">' +
+      '<button class="scan-btn" id="rsScan" type="button" aria-label="Scan a game" title="Scan a game">' + ICONS.scan + '</button></div>' +
       (failed.length ? '<h3 class="rs-title neg">Not saved</h3>' + failed.map(function (x) {
         var label = { clock: 'Clock ' + x.direction, count: 'Stock count', cash: x.cash && x.cash.kind === 'handover' ? 'Handover' : x.cash && x.cash.kind === 'cashin' ? 'Cash added' : 'Cash count', day: 'Day ' + (x.day && x.day.action),
           customer: 'Customer contact', refill: 'Refill request', demo: 'Demo counter' }[x.type];
@@ -2657,7 +2737,42 @@
         if (s) openReturn(pos, s);
       };
     });
+    // v1.30: find a sale by game, seller or amount, or by scanning the game's barcode
+    var rs = m.el.querySelector('#rsSearch');
+    var filt = function (q) {
+      q = String(q || '').trim().toLowerCase();
+      Array.prototype.forEach.call(m.el.querySelectorAll('.sale-row'), function (r) { r.hidden = !!q && (r.getAttribute('data-q') || '').indexOf(q) < 0; });
+    };
+    rs.oninput = function () { filt(this.value); };
+    m.el.querySelector('#rsScan').onclick = function () {
+      openScanner(pos, { title: 'Scan the game' }, function (code) {
+        var hit = byBarcode(pos, code);
+        if (!hit) return { ok: false, text: 'No game with this barcode: ' + code };
+        rs.value = hit.name; filt(hit.name);
+        return { ok: true, text: hit.name };
+      });
+    };
   }
 
-  window.SHN_POS = { staff: staff, mount: mount, unmount: unmount, shareSummary: shareSummary };
+  /* v1.30: for the update pop-up: is a sale, return or count going on, and is anything waiting to be sent */
+  function busyNow() {
+    var p = current;
+    if (!p || p.admin) return false;
+    return (p.cart && p.cart.length > 0) || ['checkout', 'return', 'cash', 'count', 'closing'].indexOf(p.view) >= 0 || !!document.getElementById('posModal');
+  }
+  function waitingNow() { return current ? queue(current).filter(function (x) { return !x.error; }).length : 0; }
+  function flushNow() {
+    if (!current) return Promise.resolve();
+    var pos = current, tries = 0;
+    var loop = function () {
+      var before = waitingNow();
+      if (!before || tries++ > 30) return Promise.resolve();
+      return flush(pos).then(function () { return new Promise(function (ok) { setTimeout(ok, 300); }); }).then(function () {
+        return waitingNow() < before || pos.syncing ? loop() : null;
+      });
+    };
+    return loop();
+  }
+
+  window.SHN_POS = { staff: staff, mount: mount, unmount: unmount, shareSummary: shareSummary, busy: busyNow, waiting: waitingNow, flushNow: flushNow };
 })();

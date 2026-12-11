@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.29.0';
+  var APP_VERSION = '1.30.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -103,6 +103,7 @@
       });
     }
     return attempt().then(function (res) {
+      if (res && res.version) noteVersion(res.version, false);
       if (!res.ok) {
         if (res.code === 'auth' && !opts.token && !opts.quiet) { setToken(null); go('#/login'); }
         var err = new Error(res.error || 'Something went wrong.');
@@ -113,6 +114,81 @@
       return res;
     });
   }
+
+  /* ---------------- v1.30: new version pop-up. The page checks version.json every 5 minutes and when it comes back on screen;
+     the server's own version is checked on every answer. Refreshing waits for a sale or count to finish and for the queue to be sent. */
+  var upd = { avail: '', required: false, later: 0, going: false };
+  function cmpVer(a, b) {
+    a = String(a || '0').split('.').map(Number); b = String(b || '0').split('.').map(Number);
+    for (var i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) - (b[i] || 0);
+    return 0;
+  }
+  function noteVersion(v, required) {
+    if (!v || cmpVer(v, APP_VERSION) <= 0) return;
+    if (cmpVer(v, upd.avail) >= 0) upd.avail = v;
+    if (required) upd.required = true;
+    showUpdate();
+  }
+  function checkVersion() {
+    if (!window.fetch || location.protocol === 'file:') return;
+    fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (j) noteVersion(j.version, !!j.required && cmpVer(j.version, APP_VERSION) > 0); }).catch(function () {});
+  }
+  function busyApp() {
+    if (window.SHN_POS && window.SHN_POS.busy && window.SHN_POS.busy()) return true;
+    if (window.SHN_PROMO && window.SHN_PROMO.busy && window.SHN_PROMO.busy()) return true;
+    var a = document.activeElement;
+    return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.value);
+  }
+  function waitingApp() {
+    return (window.SHN_POS && window.SHN_POS.waiting ? window.SHN_POS.waiting() : 0) + (window.SHN_PROMO && window.SHN_PROMO.waiting ? window.SHN_PROMO.waiting() : 0);
+  }
+  function flushApp() {
+    return Promise.all([window.SHN_POS && window.SHN_POS.flushNow ? window.SHN_POS.flushNow() : null,
+      window.SHN_PROMO && window.SHN_PROMO.flushNow ? window.SHN_PROMO.flushNow() : null]).catch(function () {});
+  }
+  function showUpdate(msg) {
+    if (!upd.avail || upd.going && !msg) return;
+    if (!upd.required && !msg && Date.now() < upd.later) return;
+    var bar = document.getElementById('updBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'updBar'; bar.className = 'upd-bar';
+      document.body.appendChild(bar);
+    }
+    bar.innerHTML = '<div class="upd-txt"><b>' + (upd.required ? 'An important update is ready' : 'A new version is ready') + '</b>' +
+      '<span>' + esc(msg || ('v' + upd.avail + (upd.required ? ' · it installs as soon as nothing is in progress' : ''))) + '</span></div>' +
+      (upd.required || upd.going ? '' : '<button class="btn btn-ghost btn-sm" id="updLater">Later</button>') +
+      '<button class="btn btn-accent btn-sm" id="updNow"' + (upd.going ? ' disabled' : '') + '>Refresh now</button>';
+    var l = document.getElementById('updLater');
+    if (l) l.onclick = function () { upd.later = Date.now() + 10 * 60000; bar.remove(); };
+    document.getElementById('updNow').onclick = function () { refreshApp(); };
+    if (upd.required && !upd.going && Date.now() - (upd.lastAuto || 0) > 30000) { upd.lastAuto = Date.now(); setTimeout(function () { refreshApp(true); }, 1500); }
+  }
+  function refreshApp(auto) {
+    if (busyApp()) {
+      if (!auto) toast('Finish the sale or count first: the app refreshes right after.');
+      upd.going = true;
+      showUpdate('Waiting for the sale or count to finish…');
+      return setTimeout(function () { upd.going = false; refreshApp(true); }, 4000);
+    }
+    upd.going = true;
+    showUpdate('Sending what is saved on this phone…');
+    flushApp().then(function () {
+      var n = waitingApp();
+      if (n && !navigator.onLine) {
+        showUpdate('Waiting for internet to send ' + n + (n === 1 ? ' item' : ' items') + ' first…');
+        window.addEventListener('online', function once() { window.removeEventListener('online', once); upd.going = false; refreshApp(true); });
+        return;
+      }
+      if (n) { upd.going = false; showUpdate(n + (n === 1 ? ' item' : ' items') + ' could not be sent yet. Try again in a moment.'); return; }
+      location.reload();
+    });
+  }
+  (function () { var v = document.getElementById('appVer'); if (v) v.textContent = 'SHN LEB Events · v' + APP_VERSION; })();
+  setTimeout(checkVersion, 20000);
+  setInterval(checkVersion, 5 * 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) checkVersion(); });
 
   /* ---------------- helpers */
   function esc(s) {
@@ -358,7 +434,7 @@
 
     app.innerHTML =
       sectionNav('events') +
-      '<div class="page-head"><h1>Events</h1><button class="btn btn-accent" data-new>+ New event</button></div>' +
+      '<div class="page-head"><h1>Events</h1><div class="head-actions"><a class="btn btn-ghost" href="#/payslips">Combined payslip</a><button class="btn btn-accent" data-new>+ New event</button></div></div>' +
       '<div id="overview"></div><div id="catIssues"></div>' +
       (events.length ? '<div class="chips">' + chips + '</div>' : '') + body;
     drawOverview();
@@ -1566,7 +1642,7 @@
       }).join('') + '</div>' +
       warningsHtml(data.warnings) +
       '<div class="toolbar" style="margin-top:0"><span class="small muted">For the logistics team</span><div class="tb-actions">' +
-      '<button class="btn btn-ghost" id="packPdf">Packing list (PDF)</button><button class="btn btn-ghost" id="returnPdf">Return list (PDF)</button></div></div>' +
+      '<button class="btn btn-primary" id="invEdit">Edit stock</button><button class="btn btn-ghost" id="packPdf">Packing list (PDF)</button><button class="btn btn-ghost" id="returnPdf">Return list (PDF)</button></div></div>' +
       '<div id="refillBox"></div>' +
       '<div class="toolbar">' +
       '<input class="input search" id="invSearch" type="search" placeholder="Search product, ref code or barcode" value="' + esc(state.invQuery) + '">' +
@@ -1576,7 +1652,8 @@
       '<button class="btn btn-ghost" id="invRefresh">Refresh</button></div>' +
       '<div id="invList"></div>' +
       '<p class="small muted">Live stock = opening + refills/returns − sold. Demo units are counted separately and never sold. ' +
-      'Edit quantities in the event\'s Google Sheet (Listing and Stock Moves tabs), then Refresh.</p>';
+      'Change the opening stock or add a refill / return with <b>Edit stock</b> (or in the Listing and Stock Moves tabs of the sheet).</p>';
+    document.getElementById('invEdit').onclick = function () { editStock(body, ev); };
     document.getElementById('invRefresh').onclick = function () { state.inv = null; viewInventory(body, ev); };
     var search = document.getElementById('invSearch');
     search.oninput = function () { state.invQuery = search.value; drawInvList(items); };
@@ -1585,6 +1662,104 @@
     document.getElementById('returnPdf').onclick = function () { stockListPdf(ev, 'return'); };
     drawInvList(items);
     drawRefills(ev);
+  }
+
+  /* v1.30: opening stock and refills / returns, edited here instead of the Google Sheet */
+  function editStock(body, ev, data) {
+    if (!data) {
+      body.innerHTML = '<div class="loading"><div class="spinner"></div><div>Reading the stock tabs…</div></div>';
+      api('inventoryEdit', { id: ev.id }).then(function (res) { editStock(body, ev, res.edit); })
+        .catch(function (err) { body.innerHTML = '<div class="card empty"><p class="neg">' + esc(err.message) + '</p></div>'; });
+      return;
+    }
+    var rows = data.opening.map(function (o) { return { row: o.row, oldName: o.name, name: o.name, opening: o.opening, demo: o.demo, o: o }; });
+    var used = function () { var u = {}; rows.forEach(function (r) { if (!r.remove) u[r.name.toLowerCase()] = 1; }); return u; };
+    var tdy = todayIso();
+    var draw = function () {
+      var u = used();
+      body.innerHTML = '<div class="toolbar" style="margin-top:0"><button class="link-btn" id="esBack">‹ Back to stock</button><span></span></div>' +
+        '<section class="card card-pad es-card"><div class="es-head"><h3>Opening stock</h3><span class="small muted">what was packed for the event</span></div>' +
+        '<div class="table-wrap"><table class="tbl es-tbl"><thead><tr><th>Game</th><th class="num">Opening</th><th class="num">Demo</th><th></th></tr></thead><tbody>' +
+        rows.map(function (r, i) {
+          if (r.remove) return '';
+          return '<tr><td>' + esc(r.name) + (r.row ? '' : ' <span class="tag">New</span>') + '</td>' +
+            '<td class="num"><input class="input es-q" data-i="' + i + '" data-k="opening" inputmode="numeric" value="' + r.opening + '"></td>' +
+            '<td class="num"><input class="input es-q" data-i="' + i + '" data-k="demo" inputmode="numeric" value="' + r.demo + '"></td>' +
+            '<td><button class="link-btn neg" data-rm="' + i + '" title="Remove from the event">Remove</button></td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        '<div class="es-add"><input class="input" id="esNew" list="esCat" placeholder="Add a game from the catalogue…"><datalist id="esCat">' +
+        data.catalogue.filter(function (n) { return !u[n.toLowerCase()]; }).map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
+        '<button class="btn btn-ghost" id="esAdd">+ Add</button></div>' +
+        '<div id="esErr"></div><div class="es-save"><button class="btn btn-accent" id="esSave">Save opening stock</button></div></section>' +
+
+        '<section class="card card-pad es-card"><div class="es-head"><h3>Refills and returns</h3><span class="small muted">+ stock coming in · − stock going back</span></div>' +
+        '<form class="es-move" id="esMove"><input class="input" type="date" id="mvDate" value="' + tdy + '">' +
+        '<input class="input" id="mvName" list="esProd" placeholder="Game"><datalist id="esProd">' + data.products.map(function (n) { return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
+        '<input class="input" id="mvQty" inputmode="text" placeholder="+5 or -2">' +
+        '<input class="input" id="mvNote" placeholder="Note (optional)">' +
+        '<button class="btn btn-primary" type="submit" id="mvAdd">Add</button></form><div id="mvErr"></div>' +
+        (data.moves.length ? '<div class="table-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Game</th><th class="num">Qty</th><th>Note</th><th></th></tr></thead><tbody>' +
+          data.moves.map(function (m, i) {
+            return '<tr><td>' + esc(fmtDay(m.date, false)) + '</td><td>' + esc(m.name) + '</td><td class="num"><b class="' + (m.qty < 0 ? 'neg' : 'pos') + '">' + (m.qty > 0 ? '+' : '') + num(m.qty) + '</b></td>' +
+              '<td class="small">' + esc(m.note) + '</td><td class="es-acts"><button class="link-btn" data-mved="' + i + '">Edit</button><button class="link-btn neg" data-mvdel="' + i + '">Delete</button></td></tr>';
+          }).join('') + '</tbody></table></div>' : '<p class="muted">No refills or returns yet.</p>') + '</section>';
+      var $ = function (x) { return document.getElementById(x); };
+      $('esBack').onclick = function () { state.inv = null; viewInventory(body, ev); };
+      Array.prototype.forEach.call(body.querySelectorAll('.es-q'), function (inp) {
+        inp.oninput = function () { inp.value = inp.value.replace(/[^0-9]/g, ''); rows[+inp.dataset.i][inp.dataset.k] = inp.value === '' ? 0 : Number(inp.value); rows[+inp.dataset.i].dirty = true; };
+      });
+      Array.prototype.forEach.call(body.querySelectorAll('[data-rm]'), function (b) {
+        b.onclick = function () {
+          var r = rows[+b.dataset.rm];
+          if (r.row && !window.confirm('Remove ' + r.name + ' from the opening stock? Its sales stay recorded.')) return;
+          if (r.row) { r.remove = true; r.dirty = true; } else rows.splice(+b.dataset.rm, 1);
+          draw();
+        };
+      });
+      $('esAdd').onclick = function () {
+        var v = $('esNew').value.trim();
+        var hit = data.catalogue.filter(function (n) { return n.toLowerCase() === v.toLowerCase(); })[0];
+        if (!hit) { $('esErr').innerHTML = '<div class="form-error">Pick a game from the list (the event catalogue).</div>'; return; }
+        if (used()[hit.toLowerCase()]) { $('esErr').innerHTML = '<div class="form-error">' + esc(hit) + ' is already in the list.</div>'; return; }
+        rows.push({ name: hit, opening: 0, demo: 0, dirty: true });
+        draw();
+        var ins = body.querySelectorAll('.es-q[data-k="opening"]'); if (ins.length) { ins[ins.length - 1].focus(); ins[ins.length - 1].select(); }
+      };
+      $('esNew').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); $('esAdd').click(); } };
+      $('esSave').onclick = function () {
+        var ch = rows.filter(function (r) { return r.dirty; }).map(function (r) { return { row: r.row || 0, oldName: r.oldName || '', name: r.name, opening: r.opening, demo: r.demo, remove: !!r.remove }; });
+        if (!ch.length) { toast('Nothing changed.'); return; }
+        var b = this; b.disabled = true;
+        api('saveOpening', { id: ev.id, rows: ch }).then(function (res) { toast('Opening stock saved.'); state.inv = null; state.pnl = null; editStock(body, ev, res.edit); })
+          .catch(function (err) { b.disabled = false; $('esErr').innerHTML = '<div class="form-error">' + esc(err.message) + '</div>'; });
+      };
+      var editing = null;
+      $('esMove').onsubmit = function (e) {
+        e.preventDefault();
+        var q = Number(String($('mvQty').value).replace(/[^0-9\-]/g, ''));
+        var mv = { row: editing ? editing.row : 0, oldName: editing ? editing.name : '', date: $('mvDate').value, name: $('mvName').value.trim(), qty: q, note: $('mvNote').value.trim() };
+        var b = $('mvAdd'); b.disabled = true;
+        api('saveMove', { id: ev.id, move: mv }).then(function (res) { toast(editing ? 'Updated.' : (q > 0 ? 'Refill added.' : 'Return added.')); state.inv = null; state.pnl = null; editStock(body, ev, res.edit); })
+          .catch(function (err) { b.disabled = false; $('mvErr').innerHTML = '<div class="form-error">' + esc(err.message) + '</div>'; });
+      };
+      Array.prototype.forEach.call(body.querySelectorAll('[data-mved]'), function (b) {
+        b.onclick = function () {
+          var m = data.moves[+b.dataset.mved]; editing = m;
+          $('mvDate').value = m.date; $('mvName').value = m.name; $('mvQty').value = (m.qty > 0 ? '+' : '') + m.qty; $('mvNote').value = m.note;
+          $('mvAdd').textContent = 'Save change'; $('mvQty').focus();
+        };
+      });
+      Array.prototype.forEach.call(body.querySelectorAll('[data-mvdel]'), function (b) {
+        b.onclick = function () {
+          var m = data.moves[+b.dataset.mvdel];
+          if (!window.confirm('Delete this line: ' + (m.qty > 0 ? '+' : '') + m.qty + ' ' + m.name + '?')) return;
+          b.disabled = true;
+          api('saveMove', { id: ev.id, move: { row: m.row, name: m.name, remove: true } }).then(function (res) { toast('Deleted.'); state.inv = null; state.pnl = null; editStock(body, ev, res.edit); })
+            .catch(function (err) { b.disabled = false; toast(err.message, true); });
+        };
+      });
+    };
+    draw();
   }
 
   /* refill requests sent from the stock count page */
@@ -1619,6 +1794,55 @@
         }).catch(function (err) { b.disabled = false; toast(err.message, true); });
       };
     });
+  }
+
+  /* v1.30: one staff member's payslip across several events (matched by name), a section per event */
+  function viewCombinedSlip() {
+    var app = document.getElementById('app');
+    var SL = window.SHN_PROMO.slip;
+    app.innerHTML = '<div class="page-head"><div><a class="link-btn" href="#/">‹ Events</a><h1 style="margin:6px 0 0">Combined payslip</h1>' +
+      '<p class="muted" style="margin:4px 0 0">One staff member across several events. Each event keeps its own pay in its P&L.</p></div></div><div id="csBody"><div class="loading"><div class="spinner"></div><div>Reading the staff of every event…</div></div></div>';
+    var box = document.getElementById('csBody');
+    var go2 = function (list) {
+      var sel = state.cslip = state.cslip || { name: '', from: '', to: '' };
+      var d = new Date(); var first = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-01';
+      if (!sel.from && !sel.to) { sel.from = first; sel.to = todayIso(); }
+      if (!sel.name || !list.staff.some(function (x) { return x.name === sel.name; })) sel.name = (list.staff.filter(function (x) { return x.events.length > 1; })[0] || list.staff[0] || {}).name || '';
+      box.innerHTML = '<div class="card ps-filters"><div class="field"><label for="csWho">Staff</label><select class="input" id="csWho">' +
+        list.staff.map(function (x) { return '<option value="' + esc(x.name) + '"' + (x.name === sel.name ? ' selected' : '') + '>' + esc(x.name) + (x.events.length > 1 ? ' · ' + x.events.length + ' events' : '') + '</option>'; }).join('') + '</select></div>' +
+        '<div class="field"><label for="csFrom">From</label><input class="input" type="date" id="csFrom" value="' + esc(sel.from) + '"></div>' +
+        '<div class="field"><label for="csTo">To</label><input class="input" type="date" id="csTo" value="' + esc(sel.to) + '"></div></div>' +
+        '<div id="csOut"></div><p class="small muted" style="margin-top:12px">The name must be spelled the same in each event\'s Settings to be matched.</p>';
+      var load = function () {
+        sel.name = box.querySelector('#csWho').value; sel.from = box.querySelector('#csFrom').value; sel.to = box.querySelector('#csTo').value;
+        var out = box.querySelector('#csOut');
+        if (!sel.name) { out.innerHTML = '<div class="card empty"><p class="muted">No staff in any event yet.</p></div>'; return; }
+        out.innerHTML = '<div class="loading"><div class="spinner"></div><div>Adding up ' + esc(sel.name) + '\'s days…</div></div>';
+        api('combinedSlip', { name: sel.name, from: sel.from, to: sel.to }).then(function (res) {
+          var c = res.slip, rows = [], all = [];
+          c.events.forEach(function (e) {
+            var sub = e.rows.reduce(function (a, x) { return a + x.total; }, 0);
+            rows.push({ section: e.name, note: SL.rateText(e.rate) + ' · ' + money(Math.round(sub * 100) / 100) });
+            e.rows.forEach(function (x) { rows.push(x); all.push(x); });
+          });
+          var sum = function (k) { return Math.round(all.reduce(function (a, x) { return a + (Number(x[k]) || 0); }, 0) * 100) / 100; };
+          var ps = { project: c.events.length === 1 ? c.events[0].name : c.events.length + ' events', footer: 'SHN LEB Events', from: sel.from, to: sel.to, rows: rows,
+            promoter: { name: sel.name, rateText: c.events.length ? c.events.map(function (e) { return e.name; }).join(' · ') : 'No days worked' },
+            totals: { days: all.length, hours: sum('hours'), hourCost: sum('hourCost'), units: sum('units'), commission: sum('commission'), total: sum('total') } };
+          out.innerHTML = '<div class="ps-top"><div class="small muted">' + (c.events.length ? c.events.length + (c.events.length === 1 ? ' event' : ' events') + ' · ' + all.length + ' days' : 'No days worked in this period.') + '</div>' +
+            '<div class="head-actions"><button class="btn btn-ghost btn-sm" id="psPdf"' + (all.length ? '' : ' disabled') + '>PDF</button>' +
+            '<button class="btn btn-accent btn-sm" id="psShare"' + (all.length ? '' : ' disabled') + '>Share picture</button></div></div>' +
+            '<div class="card table-wrap">' + SL.table(ps, false) + '</div>';
+          out.querySelector('#psPdf').onclick = function () { SL.pdf(ps); };
+          out.querySelector('#psShare').onclick = function () { SL.share(ps); };
+        }).catch(function (err) { out.innerHTML = '<div class="card empty"><p class="neg">' + esc(err.message) + '</p></div>'; });
+      };
+      ['#csWho', '#csFrom', '#csTo'].forEach(function (q) { box.querySelector(q).onchange = load; });
+      load();
+    };
+    if (state.staffAcross) return go2(state.staffAcross);
+    api('staffAcross', {}).then(function (res) { state.staffAcross = res; go2(res); })
+      .catch(function (err) { box.innerHTML = '<div class="card empty"><p class="neg">' + esc(err.message) + '</p></div>'; });
   }
 
   /* ---------------- payslips: one staff member, a row per day, totals; shared as a picture or PDF */
@@ -1856,6 +2080,49 @@
       return;
     }
     var p = state.pnl.data, L = p.lines, d = p.dashboard;
+    // v1.30: the Dashboard opens on one day (today), with arrows, a calendar and "Whole event"
+    var dsel = null;
+    if (tab === 'dashboard') {
+      var evStart = ev.startDate || todayIso(), evEnd = ev.endDate || todayIso(), tdy = todayIso();
+      var lastDay = evEnd < tdy ? evEnd : tdy;
+      if (!state.dashDay || state.dashDay.id !== ev.id) state.dashDay = { id: ev.id, day: tdy < evStart ? 'all' : lastDay };
+      var dd = state.dashDay.day;
+      if (dd !== 'all') {
+        state.dashCache = state.dashCache || {};
+        var ck = ev.id + '|' + dd;
+        if (!state.dashCache[ck]) {
+          body.innerHTML = '<div class="loading"><div class="spinner"></div><div>Adding up ' + esc(fmtDay(dd, false)) + '…</div></div>';
+          api('pnl', { id: ev.id, writeSheet: false, day: dd }).then(function (res) {
+            state.dashCache[ck] = res.pnl.dashboard;
+            if (document.getElementById('tabBody') === body) viewPnl(body, ev, tab);
+          }).catch(function (err) { body.innerHTML = '<div class="card empty"><p class="neg">' + esc(err.message) + '</p></div>'; });
+          return;
+        }
+        d = state.dashCache[ck];
+      }
+      var addD = function (x, n) { var t = new Date(x + 'T12:00:00'); t.setDate(t.getDate() + n); return t.getFullYear() + '-' + ('0' + (t.getMonth() + 1)).slice(-2) + '-' + ('0' + t.getDate()).slice(-2); };
+      var prevD = dd === 'all' ? '' : addD(dd, -1), nextD = dd === 'all' ? '' : addD(dd, 1);
+      dsel = '<div class="ev-daysel"><button class="link-btn ds-arr" id="edPrev"' + (dd === 'all' || prevD < evStart ? ' disabled' : '') + ' title="Previous day">‹</button>' +
+        '<button class="ds-date" id="edCal" title="Pick a day"><b>' + (dd === 'all' ? 'Whole event · ' + esc(fmtDay(evStart, false)) + ' – ' + esc(fmtDay(lastDay, false)) : esc(new Date(dd + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })) + (dd === tdy ? ' · today' : '')) + '</b>' +
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></button>' +
+        '<button class="link-btn ds-arr" id="edNext"' + (dd === 'all' || nextD > lastDay ? ' disabled' : '') + ' title="Next day">›</button>' +
+        '<button class="chip-btn' + (dd === 'all' ? ' on' : '') + '" id="edAll">Whole event</button>' +
+        (dd !== tdy && tdy >= evStart && tdy <= evEnd ? '<button class="link-btn" id="edToday">Today</button>' : '') + '</div>';
+      state.dashWire = function () {
+        var goDay = function (x) { state.dashDay.day = x; viewPnl(body, ev, tab); };
+        var b;
+        if ((b = document.getElementById('edPrev'))) b.onclick = function () { goDay(prevD); };
+        if ((b = document.getElementById('edNext'))) b.onclick = function () { goDay(nextD); };
+        if ((b = document.getElementById('edAll'))) b.onclick = function () { goDay('all'); };
+        if ((b = document.getElementById('edToday'))) b.onclick = function () { goDay(tdy); };
+        if ((b = document.getElementById('edCal'))) b.onclick = function (e) {
+          e.stopPropagation();
+          var act = {};
+          (state.pnl.data.dashboard.days || []).forEach(function (x) { if (x.sales || x.units) act[x.date] = 1; });
+          window.SHN_PDASH.calendar(b, dd === 'all' ? lastDay : dd, act, evStart, lastDay, goDay);
+        };
+      };
+    }
     var refresh = '<div class="toolbar"><span></span><div class="tb-actions">' + (tab !== 'expenses' ? '<button class="btn btn-ghost" id="pdfBtn">PDF report</button>' : '') +
       '<button class="btn btn-ghost" id="pnlRefresh">Refresh</button></div></div>';
     var html = '';
@@ -1887,7 +2154,7 @@
       var maxCat = Math.max.apply(null, d.categories.map(function (x) { return x.sales; }).concat([1]));
       var maxProd = Math.max.apply(null, d.products.map(function (x) { return x.units; }).concat([1]));
       var maxSeller = Math.max.apply(null, d.sellers.map(function (x) { return x.sales; }).concat([1]));
-      html = refresh + '<div class="stats">' +
+      html = refresh + dsel + '<div class="stats">' +
         stat('Sales', money(d.sales)) + stat('Units sold', num(d.units)) + stat('Tickets', num(d.tickets) + '<div class="sub">sales made</div>') +
         stat('Average ticket', money(d.avgTicket)) + stat('Per day', money(d.avgPerDay) + '<div class="sub">' + d.avgUnitsPerDay + ' units</div>') +
         stat('Cash / online', money(d.cash) + '<div class="sub">' + money(d.online) + ' online' +
@@ -1928,7 +2195,8 @@
     }
     body.innerHTML = html;
     var rb = document.getElementById('pnlRefresh');
-    if (rb) rb.onclick = function () { state.pnl = null; viewPnl(body, ev, tab); };
+    if (rb) rb.onclick = function () { state.pnl = null; state.dashCache = {}; viewPnl(body, ev, tab); };
+    if (tab === 'dashboard' && state.dashWire) state.dashWire();
     var pb = document.getElementById('pdfBtn');
     if (pb) pb.onclick = function () { pdfReport(ev); };
     if (tab === 'expenses') {
@@ -2113,6 +2381,7 @@
     if (!getToken() && hash !== '#/login') return go('#/login');
     if (hash === '#/login') return getToken() ? go('#/') : viewLogin();
     if (hash === '#/promoters' || /^#\/project\//.test(hash)) return window.SHN_PROMO.admin(hash);
+    if (hash === '#/payslips') return viewCombinedSlip();
     var m = hash.match(/^#\/event\/([^/]+)\/?([a-z]*)$/);
     if (m) return viewEvent(decodeURIComponent(m[1]), m[2] || 'info');
     return viewHome();
@@ -2160,7 +2429,7 @@
   window.SHN = {
     isDesktop: isDesktop, pictureDialog: pictureDialog, shareLink: shareLink, copyText: copyText, refreshCatalogue: refreshCatalogue,
     api: api, esc: esc, num: num, money: money, toast: toast, fmtRange: fmtRange, phase: phase,
-    version: APP_VERSION, reportError: reportError,
+    version: APP_VERSION, reportError: reportError, checkVersion: checkVersion,
     app: app, topbarRight: topbarRight, isAdmin: function () { return !!getToken(); },
     go: go, loading: loading, showError: showError, sectionNav: sectionNav, setTitle: setTitle
   };
