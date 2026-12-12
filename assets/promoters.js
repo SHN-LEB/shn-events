@@ -666,7 +666,7 @@
       '<th class="num">Games sold</th><th class="num">Commission</th><th class="num">Total</th></tr></thead><tbody>' +
       (ps.rows.length ? ps.rows.map(function (d) {
         if (d.section) return '<tr class="ps-sec"><td colspan="8"><b>' + S.esc(d.section) + '</b>' + (d.note ? ' <span class="' + (print ? '' : 'small muted') + '">· ' + S.esc(d.note) + '</span>' : '') + '</td></tr>';
-        return '<tr><td>' + S.esc(fmtDate(d.date)) + '</td><td>' + S.esc(d.timeIn || '–') + '</td><td>' + (d.timeOut ? S.esc(d.timeOut) : (d.open ? '<span class="' + (print ? '' : 'neg') + '">Not clocked out</span>' : '–')) + '</td>' +
+        return '<tr><td>' + S.esc(fmtDate(d.date)) + '</td><td>' + S.esc(d.timeIn || '–') + '</td><td>' + (d.timeOut ? S.esc(d.timeOut) + (d.auto ? ' <span class="' + (print ? '' : 'neg small') + '">auto, please check</span>' : '') : (d.open ? '<span class="' + (print ? '' : 'neg') + '">Not clocked out</span>' : '–')) + '</td>' +
           '<td class="num">' + h(d.hours) + '</td><td class="num">' + m(d.hourCost) + '</td><td class="num">' + S.num(d.units) + '</td>' +
           '<td class="num">' + m(d.commission) + '</td><td class="num"><b>' + m(d.total) + '</b></td></tr>';
       }).join('') : '<tr><td colspan="8" class="muted">No days worked in this period.</td></tr>') +
@@ -761,7 +761,7 @@
           if (d.note) { x.textAlign = 'right'; x.fillStyle = '#c9c3bd'; x.font = '22px ' + F; x.fillText(d.note, W - pad, y + rowH / 2 + 8); x.textAlign = 'left'; }
           y += rowH; return;
         }
-        drawRow([fmtDate(d.date), d.timeIn || '–', d.timeOut || (d.open ? 'not out' : '–'), d.hours.toFixed(2), money2(d.hourCost), S.num(d.units), money2(d.commission), money2(d.total)],
+        drawRow([fmtDate(d.date), d.timeIn || '–', d.timeOut ? d.timeOut + (d.auto ? ' auto' : '') : (d.open ? 'not out' : '–'), d.hours.toFixed(2), money2(d.hourCost), S.num(d.units), money2(d.commission), money2(d.total)],
           { bg: i % 2 ? '#fbf8f4' : '#fff', boldLast: true, colors: { 2: d.timeOut ? null : '#b42318' } });
       });
       x.fillStyle = '#231F20'; x.fillRect(pad - 12, y, W - 2 * pad + 24, 3);

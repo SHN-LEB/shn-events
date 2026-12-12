@@ -326,8 +326,9 @@
               : next.type === 'customer' ? req(pos, 'recordCustomer', { customer: next.customer })
                 : next.type === 'refill' ? req(pos, 'recordRefill', { refill: next.refill })
                   : next.type === 'demo' ? req(pos, 'recordDemo', { demo: next.demo })
+                    : next.type === 'move' ? req(pos, 'recordMove', { move: next.move })
                     : req(pos, 'clock', { name: next.name, direction: next.direction, clientTime: next.clientTime, note: next.note || '' });
-    var answerKey = { sale: 'sale', 'return': 'sale', clock: 'openShifts', count: 'count', cash: 'cash', day: 'day', customer: 'customer', refill: 'refill', demo: 'demo' }[next.type];
+    var answerKey = { sale: 'sale', 'return': 'sale', clock: 'openShifts', count: 'count', cash: 'cash', day: 'day', customer: 'customer', refill: 'refill', demo: 'demo', move: 'move' }[next.type];
     return call.then(function (res) {
       if (!res || !res[answerKey]) {
         var e = new Error('The server answered without confirming.');
@@ -375,6 +376,7 @@
       if (x.error) return;
       if (x.type === 'sale') x.sale.lines.forEach(function (l) { out[l.ref] = (out[l.ref] || 0) + l.qty; });
       if (x.type === 'return') x.ret.lines.forEach(function (l) { out[l.ref] = (out[l.ref] || 0) - l.qty; });
+      if (x.type === 'move') x.move.lines.forEach(function (l) { out[l.ref] = (out[l.ref] || 0) + (x.move.kind === 'out' ? l.qty : -l.qty); });
     });
     return out;
   }
@@ -399,6 +401,7 @@
     if (pos.view === 'home') return renderHome(pos);
     if (pos.view === 'clock') return renderClock(pos);
     if (pos.view === 'count') return renderCount(pos);
+    if (pos.view === 'moves') return renderMoves(pos);
     if (pos.view === 'cash') return renderCash(pos);
     if (pos.view === 'demo') return renderDemo(pos);
     if (pos.view === 'customers') return renderCustomers(pos);
@@ -747,6 +750,7 @@
       if (zx) { try { zx.reset(); } catch (e) { /* ignore */ } }
       if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
       wrap.remove();
+      if (opts.onClose) opts.onClose();
     }
     function got(code) {
       if (paused) return;
@@ -1919,6 +1923,7 @@
     person: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="3.4"/><path d="M3.5 20c.7-3.6 3.2-5.6 6.5-5.6 1.6 0 3 .5 4.1 1.4"/><path d="M19 14v6M16 17h6"/></svg>',
     card: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/></svg>',
     refresh: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
+    moves: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>',
     scan: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10 8v8M13 8v8M16.5 8v8"/></svg>'
   };
 
@@ -1945,8 +1950,9 @@
       [['pos', 'POS', 'Sell, checkout, returns'],
         ['demo', 'Demo counter', demoN.total || demoN.customers ? demoN.total + ' plays · ' + demoN.customers + ' activated' : 'Games played at the stand'],
         ['clock', 'Clock in / out', 'Start and end your shift'], ['count', 'Stock count', 'Count, request a refill'],
+        ['moves', 'Stock in / out', 'Stock received or taken away'],
         ['cash', 'Cash count', 'Count the drawer, handovers'], ['customers', 'Customers', 'Save a customer contact']].map(function (b) {
-        return '<button class="home-box" data-go="' + b[0] + '">' + ICONS[b[0]] + '<b>' + b[1] + '</b><span>' + S.esc(b[2]) + '</span></button>';
+        return '<button class="home-box' + (b[0] === 'customers' ? ' wide' : '') + '" data-go="' + b[0] + '">' + ICONS[b[0]] + '<b>' + b[1] + '</b><span>' + S.esc(b[2]) + '</span></button>';
       }).join('') + '</div>' +
       '<div class="home-foot"><span id="posSync"></span></div></div>';
     Array.prototype.forEach.call(root.querySelectorAll('[data-go]'), function (b) {
@@ -2012,13 +2018,86 @@
 
   /* ---------------- stock count page */
   /* several people can count together: tap each name */
-  function multiPicker(pos, selected, id) {
+  /* v1.31: stock received at the stand or taken away (refill delivered, stock sent back): saved on the phone, sent to Stock Moves */
+  function renderMoves(pos) {
+    var root = pos.el.querySelector('#pos');
+    var st = pos.moveState = pos.moveState || load('shn-movedraft-' + pos.eventId, null) || { kind: 'in', lines: {}, by: [], note: '' };
+    var keep = function () { save('shn-movedraft-' + pos.eventId, st); };
+    var refs = Object.keys(st.lines).filter(function (r) { return product(pos, r); });
+    var q = (pos.mvQuery || '').trim().toLowerCase();
+    var hits = q ? pos.data.products.filter(function (p) {
+      return p.name.toLowerCase().indexOf(q) >= 0 || String(p.ref).toLowerCase().indexOf(q) >= 0 || (p.barcodes || []).some(function (b) { return normCode(b) === normCode(q); });
+    }).slice(0, 8) : [];
+    root.innerHTML = '<div class="co mv-page">' + pageTop(pos, 'Stock in / out') +
+      '<section class="co-card"><div class="seg seg2" style="margin-bottom:0"><button class="' + (st.kind === 'in' ? 'active' : '') + '" data-kind="in">Received</button><button class="' + (st.kind === 'out' ? 'active' : '') + '" data-kind="out">Taken away</button></div>' +
+      '<p class="small muted" style="margin:8px 0 0">' + (st.kind === 'in' ? 'Games that arrived at the stand (a refill). They are added to the stock.' : 'Games that left the stand (sent back to the office or another event). They are taken off the stock.') + '</p>' +
+      '<div class="search-wrap ct-search"><input class="input" id="mvSearch" type="search" placeholder="Search a game, ref code or barcode" value="' + S.esc(pos.mvQuery || '') + '" autocomplete="off" enterkeyhint="search">' +
+      '<button class="scan-btn" id="mvScan" type="button" aria-label="Scan a game">' + ICONS.scan + '</button></div>' +
+      (hits.length ? '<div class="mv-hits">' + hits.map(function (p) { return '<button class="mv-hit" data-add="' + S.esc(p.ref) + '"><span>' + S.esc(p.name) + '</span><b>+ Add</b></button>'; }).join('') + '</div>' : (q ? '<p class="small muted">No game found.</p>' : '')) +
+      '</section>' +
+      '<section class="co-card"><h3>' + (st.kind === 'in' ? 'Received' : 'Taken away') + '</h3>' +
+      (refs.length ? refs.map(function (r) {
+        var p = product(pos, r);
+        return '<div class="mv-line"><span>' + S.esc(p.name) + '</span><div class="qty"><button class="qbtn" data-dec="' + S.esc(r) + '">−</button>' +
+          '<input class="input mv-q" data-q="' + S.esc(r) + '" inputmode="numeric" value="' + st.lines[r] + '"><button class="qbtn" data-inc="' + S.esc(r) + '">+</button></div></div>';
+      }).join('') : '<p class="muted small">Search or scan the games, then set how many.</p>') + '</section>' +
+      '<section class="co-card"><h3>' + (st.kind === 'in' ? 'Received by' : 'Handed over by') + ' <span class="req">required</span></h3><div id="mvWho">' + multiPicker(pos, st.by, 'mvNames', 'Tap everyone who handled it.') + '</div>' +
+      '<div class="field" style="margin-top:10px"><label for="mvNote">Note <span class="opt">optional</span></label><input class="input" id="mvNote" placeholder="e.g. delivered by Roland, 2 boxes" value="' + S.esc(st.note || '') + '"></div></section>' +
+      '<div id="mvErr"></div><button class="btn btn-accent btn-big btn-block" id="mvSave">Save ' + (st.kind === 'in' ? 'stock received' : 'stock taken away') + '</button></div>';
+    var redraw = function () { keep(); renderMoves(pos); };
+    Array.prototype.forEach.call(root.querySelectorAll('[data-kind]'), function (b) { b.onclick = function () { st.kind = b.getAttribute('data-kind'); redraw(); }; });
+    var srch = root.querySelector('#mvSearch');
+    srch.oninput = function () { pos.mvQuery = this.value; var pos0 = this.selectionStart; renderMoves(pos); var n = pos.el.querySelector('#mvSearch'); n.focus(); try { n.setSelectionRange(pos0, pos0); } catch (e) { /* */ } };
+    srch.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); var h = byBarcode(pos, srch.value) || hits[0]; if (h) add(h.ref); } });
+    function add(ref) { st.lines[ref] = (Number(st.lines[ref]) || 0) + 1; pos.mvQuery = ''; redraw(); }
+    Array.prototype.forEach.call(root.querySelectorAll('[data-add]'), function (b) { b.onclick = function () { add(b.getAttribute('data-add')); }; });
+    root.querySelector('#mvScan').onclick = function () {
+      openScanner(pos, { title: 'Scan the games', continuous: true, onClose: function () { renderMoves(pos); } }, function (code) {
+        var hit = byBarcode(pos, code);
+        if (!hit) return { ok: false, text: 'No game with this barcode: ' + code };
+        st.lines[hit.ref] = (Number(st.lines[hit.ref]) || 0) + 1; keep();
+        return { ok: true, text: hit.name + ' · ' + st.lines[hit.ref] };
+      });
+    };
+    Array.prototype.forEach.call(root.querySelectorAll('[data-inc]'), function (b) { b.onclick = function () { var r = b.getAttribute('data-inc'); st.lines[r] = (Number(st.lines[r]) || 0) + 1; redraw(); }; });
+    Array.prototype.forEach.call(root.querySelectorAll('[data-dec]'), function (b) {
+      b.onclick = function () { var r = b.getAttribute('data-dec'); st.lines[r] = (Number(st.lines[r]) || 0) - 1; if (st.lines[r] <= 0) delete st.lines[r]; redraw(); };
+    });
+    Array.prototype.forEach.call(root.querySelectorAll('.mv-q'), function (i) {
+      i.oninput = function () { i.value = i.value.replace(/[^0-9]/g, ''); st.lines[i.getAttribute('data-q')] = Number(i.value) || 0; keep(); };
+      i.onblur = function () { if (!st.lines[i.getAttribute('data-q')]) { delete st.lines[i.getAttribute('data-q')]; redraw(); } };
+    });
+    root.querySelector('#mvNote').oninput = function () { st.note = this.value; keep(); };
+    var wireWho = function () {
+      Array.prototype.forEach.call(root.querySelectorAll('[data-mpick]'), function (b) {
+        b.onclick = function () { var n = b.getAttribute('data-mpick'), i = st.by.indexOf(n); if (i >= 0) st.by.splice(i, 1); else st.by.push(n); keep(); root.querySelector('#mvWho').innerHTML = multiPicker(pos, st.by, 'mvNames', 'Tap everyone who handled it.'); wireWho(); };
+      });
+      var c = root.querySelector('[data-mclockin]');
+      if (c) c.onclick = function () { openStaff(pos, function (name, dir) { if (dir === 'in' && st.by.indexOf(name) < 0) st.by.push(name); keep(); root.querySelector('#mvWho').innerHTML = multiPicker(pos, st.by, 'mvNames', 'Tap everyone who handled it.'); wireWho(); }); };
+    };
+    wireWho();
+    root.querySelector('#mvSave').onclick = function () {
+      var lines = Object.keys(st.lines).filter(function (r) { return st.lines[r] > 0 && product(pos, r); }).map(function (r) { return { ref: r, qty: Number(st.lines[r]) }; });
+      var err = !lines.length ? 'Add at least one game.' : !st.by.length ? 'Tap who handled the stock.' : '';
+      if (err) { root.querySelector('#mvErr').innerHTML = '<div class="form-error">' + S.esc(err) + '</div>'; return; }
+      var n = lines.reduce(function (a, l) { return a + l.qty; }, 0);
+      var move = { id: 'M' + newSaleId().slice(1), kind: st.kind, lines: lines, by: st.by.join(', '), note: (st.note || '').trim(), clientTime: new Date().toISOString() };
+      enqueue(pos, { qid: move.id, type: 'move', move: move });
+      pos.moveState = null; pos.mvQuery = '';
+      drop('shn-movedraft-' + pos.eventId);
+      S.toast((st.kind === 'in' ? 'Received: ' : 'Taken away: ') + n + (n === 1 ? ' game.' : ' games.'));
+      go(pos, 'home');
+      flush(pos);
+    };
+  }
+
+  function multiPicker(pos, selected, id, hint) {
     var open = openShiftNames(pos);
     var names = pos.data.staff.filter(function (n) { return open[n]; });
     return '<div class="sellers" id="' + id + '">' + names.map(function (n) {
       return '<button class="seller' + (selected.indexOf(n) >= 0 ? ' active' : '') + '" data-mpick="' + S.esc(n) + '">' + (selected.indexOf(n) >= 0 ? '✓ ' : '') + S.esc(n) + '</button>';
     }).join('') + '<button class="seller add" data-mclockin>+ Clock in</button></div>' +
-      (names.length ? '<div class="small muted" style="margin-top:6px">Tap everyone who counted.</div>' : '<div class="small muted" style="margin-top:6px">Nobody is clocked in yet.</div>');
+      (names.length ? '<div class="small muted" style="margin-top:6px">' + (hint || 'Tap everyone who counted.') + '</div>' : '<div class="small muted" style="margin-top:6px">Nobody is clocked in yet.</div>');
   }
 
   /* Stock count. Blind: no expected numbers while counting. "Check for variances" filters to the games that don't match

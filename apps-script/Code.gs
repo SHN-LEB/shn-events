@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.30.0';
+const APP_VERSION = '1.31.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -186,6 +186,10 @@ function setup() {
     markDone(ev.sheetId); done++;
   });
   setupContinue_(left > 0);
+  // v1.31: hourly check for forgotten clock-outs
+  try {
+    if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'autoClockOutAll'; })) ScriptApp.newTrigger('autoClockOutAll').timeBased().everyHours(1).create();
+  } catch (e) { Logger.log('Could not make the hourly timer: ' + e); }
   if (left) {
     Logger.log('Updated ' + done + ' sheets. ' + left + ' left: setup carries on by itself in about a minute (or press Run again).');
     return 'Not finished: ' + left + ' sheets left';
@@ -413,6 +417,7 @@ function route_(req) {
     case 'recordCash': requireEventAccess_(req, req.eventId); return { cash: recordCash_(req.eventId, req.cash) };
     case 'dayAction': requireEventAccess_(req, req.eventId); return { day: dayAction_(req.eventId, req.day) };
     case 'recordCustomer': requireEventAccess_(req, req.eventId); return { customer: recordCustomer_(req.eventId, req.customer) };
+    case 'recordMove': requireEventAccess_(req, req.eventId); return { move: recordMove_(req.eventId, req.move) };
     case 'recordRefill': requireEventAccess_(req, req.eventId); return { refill: recordRefill_(req.eventId, req.refill) };
     case 'recordDemo': requireEventAccess_(req, req.eventId); return { demo: recordDemo_(req.eventId, req.demo) };
     case 'daySummary': requireEventAccess_(req, req.eventId); return { summary: daySummary_(req.eventId, req.day) };
@@ -1751,6 +1756,7 @@ function timeStr_(v) {
 }
 
 function posData_(id, admin) {
+  try { autoClockOutFor_(id); } catch (e) { Logger.log('auto clock-out: ' + e); }
   const ev = rowToEvent_(findEventRow_(id).values);
   const ss = openSS_(ev.sheetId);
   const s = readEventSettings_(ev.sheetId);
@@ -2291,6 +2297,7 @@ function closeDay_(id, ss, state, stamp, by, notes, skipped) {
 function dayStatus_(id) {
   const ev = rowToEvent_(findEventRow_(id).values);
   if (isDraft_(ev)) throw userError_('This event is not launched yet.', 'draft');
+  try { autoClockOutFor_(id); } catch (e) { Logger.log('auto clock-out: ' + e); }
   const ss = openSS_(ev.sheetId);
   return { day: dayState_(ss), openShifts: openShifts_(ss) };
 }
@@ -2422,7 +2429,7 @@ function combinedSlip_(name, from, to) {
       .sort(function (a, b) { return a.date < b.date ? -1 : 1; }).map(function (d) {
         const ins = d.shifts.map(function (x) { return x.in; }).filter(Boolean).sort();
         const outs = d.shifts.map(function (x) { return x.out; }).filter(Boolean).sort();
-        return { date: d.date, timeIn: ins[0] || '', timeOut: d.open ? '' : (outs[outs.length - 1] || ''), open: d.open, hours: d.hours, hourCost: d.hoursCost,
+        return { date: d.date, timeIn: ins[0] || '', timeOut: d.open ? '' : (outs[outs.length - 1] || ''), open: d.open, auto: d.shifts.some(function (x) { return x.auto; }), hours: d.hours, hourCost: d.hoursCost,
           units: d.units, commission: d.commission, total: d.pay };
       });
     if (!rows.length) return;
@@ -2449,7 +2456,7 @@ function inventoryEdit_(id) {
   mv.getDataRange().getValues().slice(1).forEach(function (r, i) {
     const name = String(r[2] || '').trim(), q = Number(r[3]) || 0;
     if (!name && !q) return;
-    moves.push({ row: i + 2, date: dateStr_(r[0]) || String(r[0] || ''), name: name, qty: q, note: String(r[4] || '') });
+    moves.push({ row: i + 2, date: dateStr_(r[0]) || String(r[0] || ''), name: name, qty: q, note: String(r[4] || '').replace(/\s#M[A-Za-z0-9-]+$/, '') });
   });
   const set = ss.getSheetByName('Settings');
   const cat = set.getRange(2, CATALOG_COL, Math.max(1, set.getLastRow() - 1), 1).getValues().map(function (r) { return String(r[0] || '').trim(); }).filter(Boolean);
@@ -2530,6 +2537,44 @@ function saveMove_(id, m) {
     lock.releaseLock();
   }
   return inventoryEdit_(id);
+}
+
+/* v1.31: stock received at the stand or taken away, logged from a staff phone into Stock Moves (+ in, − out).
+   The move id is kept at the end of the note, so a phone sending it twice writes it once. */
+function recordMove_(id, m) {
+  m = m || {};
+  const mid = idCheck_(m.id, 'stock move');
+  const ev = openEventForWrite_(id);
+  const ss = openSS_(ev.sheetId);
+  const mv = ss.getSheetByName('Stock Moves');
+  const out = m.kind === 'out';
+  const items = getInventory_(id).items;
+  const byRef = {};
+  items.forEach(function (it) { byRef[String(it.ref)] = it.name; });
+  const lines = (m.lines || []).map(function (l) {
+    const name = byRef[String(l.ref)];
+    const q = Math.round(Math.abs(Number(l.qty) || 0));
+    if (!name) throw userError_('A game is not in this event anymore. Refresh and try again.', 'invalid');
+    return q ? [name, out ? -q : q] : null;
+  }).filter(Boolean);
+  if (!lines.length) throw userError_('Add at least one game with its quantity.', 'invalid');
+  const by = String(m.by || '').trim().slice(0, 100);
+  if (!by) throw userError_('Tap who handled the stock.', 'invalid');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const tag = '#' + mid;
+    const notes = mv.getRange(1, 5, Math.max(1, mv.getLastRow()), 1).getValues();
+    if (notes.some(function (r) { return String(r[0]).indexOf(tag) >= 0; })) return { id: mid, lines: lines.length, duplicate: true };
+    const date = Utilities.formatDate(when_(m.clientTime), tz_(), 'yyyy-MM-dd');
+    const note = (out ? 'Taken by ' : 'Received by ') + by + (m.note ? ' · ' + String(m.note).slice(0, 150) : '') + ' ' + tag;
+    let r = Math.max(lastFilled_(mv, 1), lastFilled_(mv, 3)) + 1;
+    mv.getRange(r, 1, lines.length, 1).setNumberFormat('@').setValues(lines.map(function () { return [date]; }));
+    mv.getRange(r, 3, lines.length, 3).setValues(lines.map(function (l) { return [l[0], l[1], note]; }));
+  } finally {
+    lock.releaseLock();
+  }
+  return { id: mid, lines: lines.length };
 }
 
 /* last row with a value in one column (Stock Moves has a header formula in B that fills the column) */
@@ -2805,7 +2850,7 @@ function eventReport_(id) {
       if (ms < 0 && cout.slice(0, 10) === cin.slice(0, 10)) ms += 86400000;
       hours = Math.max(0, Math.round(ms / 36000) / 100);
     }
-    d.shifts.push({ in: cin ? cin.slice(11) : String(r[2]).slice(11), out: cout ? cout.slice(11) : String(r[3]).slice(11), hours: hours, row: i + 2 });
+    d.shifts.push({ in: cin ? cin.slice(11) : String(r[2]).slice(11), out: cout ? cout.slice(11) : String(r[3]).slice(11), hours: hours, row: i + 2, auto: /Auto clock-out/.test(String(r[5] || '')) });
     d.hours = round2_(d.hours + hours);
     if (String(r[5]).trim()) d.notes.push(String(r[5]));
     if (String(r[2]).trim() && !String(r[3]).trim()) d.open = true;
@@ -3121,6 +3166,68 @@ function logError_(e) {
     clip(e.device, 200), clip(e.version || APP_VERSION, 20), clip(e.message, 500), clip(e.details, 2000)]);
 }
 
+/* ------------------------------------------------------------------ v1.31 forgotten clock-outs: a shift still open
+   AUTO_CLOSE_HOURS after that day's closing time (event Info) ends at that time, flagged for the manager to fix;
+   then, with nobody left in, the day closes automatically. Runs on clock-ins, phone loads and an hourly timer. */
+function shiftCutoff_(ev, startStamp) {
+  const date = String(startStamp).slice(0, 10);
+  const days = (ev.info && ev.info.days) || [];
+  const d = days.filter(function (x) { return x.date === date; })[0];
+  let base;
+  if (d && d.close) {
+    base = new Date(Number(parseStamp_(date + ' ' + d.close)));
+    if (d.open && d.close <= d.open) base = new Date(base.getTime() + 24 * 3600000); // closes after midnight (00:00, 01:00…)
+  } else {
+    base = new Date(Number(parseStamp_(String(startStamp).slice(0, 16))) + 12 * 3600000); // no hours in Info: 12 hours after clock-in
+  }
+  return new Date(base.getTime() + AUTO_CLOSE_HOURS * 3600000);
+}
+function autoClockOut_(id, ev, ss, now) {
+  const sh = ss.getSheetByName('Shifts');
+  if (!sh) return 0;
+  const rows = sh.getDataRange().getValues();
+  const last = {};
+  for (let i = 1; i < rows.length; i++) { const n = String(rows[i][1] || '').trim(); if (n) last[n] = i; }
+  let n = 0, latest = null;
+  Object.keys(last).forEach(function (name) {
+    const i = last[name], r = rows[i];
+    if (!String(r[2] || '').trim() || String(r[3] || '').trim()) return;
+    const cut = shiftCutoff_(ev, String(r[2]));
+    if (now < cut) return;
+    const stamp = Utilities.formatDate(cut, tz_(), 'yyyy-MM-dd HH:mm');
+    const start = Number(parseStamp_(String(r[2]).slice(0, 16)));
+    const hours = round2_(Math.max(0, (cut.getTime() - start) / 3600000));
+    sh.getRange(i + 1, 4, 1, 3).setValues([[stamp, hours, [String(r[5] || ''), 'Auto clock-out, please check'].filter(Boolean).join(' | ')]]);
+    n++;
+    if (!latest || cut > latest) latest = cut;
+  });
+  if (n) {
+    const day = dayState_(ss);
+    if (day.open && !openShifts_(ss).length) {
+      closeDay_(id, ss, day, Utilities.formatDate(latest, tz_(), 'yyyy-MM-dd HH:mm'), 'Closed automatically',
+        'Someone did not clock out: clocked out and closed automatically ' + AUTO_CLOSE_HOURS + ' hours after closing time.', ['closed automatically']);
+    }
+  }
+  return n;
+}
+function autoClockOutFor_(id) {
+  const ev = rowToEvent_(findEventRow_(id).values);
+  if (isDraft_(ev) || !ev.sheetId) return 0;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return 0;
+  try { return autoClockOut_(id, ev, openSS_(ev.sheetId), new Date()); } finally { lock.releaseLock(); }
+}
+/* hourly timer (made by setup) */
+function autoClockOutAll() {
+  listEvents_().forEach(function (ev) {
+    if (isDraft_(ev) || !ev.sheetId || ev.status === 'Closed') return;
+    const today = nowStamp_().slice(0, 10);
+    if (ev.endDate && ev.endDate < addDaysIso_(today, -2)) return;
+    try { autoClockOutFor_(ev.id); } catch (e) { Logger.log('auto clock-out, ' + ev.name + ': ' + e); }
+  });
+}
+function addDaysIso_(d, n) { const t = Number(parseStamp_(d + ' 12:00')); return Utilities.formatDate(new Date(t + n * 864e5), tz_(), 'yyyy-MM-dd'); }
+
 function clock_(id, name, direction, clientTime, note) {
   note = String(note || '').trim().slice(0, 200);
   const lock = LockService.getScriptLock();
@@ -3133,6 +3240,7 @@ function clock_(id, name, direction, clientTime, note) {
     const sh = ss.getSheetByName('Shifts');
     const t = when_(clientTime);
     const stamp = Utilities.formatDate(t, tz_(), 'yyyy-MM-dd HH:mm');
+    autoClockOut_(id, ev, ss, new Date(Math.max(t.getTime(), Date.now() - 60000)));
     const rows = sh.getDataRange().getValues();
     let openRow = -1;
     for (let i = rows.length - 1; i >= 1; i--) {

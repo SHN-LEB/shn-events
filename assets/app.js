@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.30.0';
+  var APP_VERSION = '1.31.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -1870,7 +1870,7 @@
         .sort(function (a, b) { return a.date < b.date ? -1 : 1; }).map(function (d) {
           var ins = d.shifts.map(function (x) { return x.in; }).filter(Boolean).sort();
           var outs = d.shifts.map(function (x) { return x.out; }).filter(Boolean).sort();
-          return { date: d.date, timeIn: ins[0] || '', timeOut: d.open ? '' : (outs[outs.length - 1] || ''), open: d.open, hours: d.hours, hourCost: d.hoursCost,
+          return { date: d.date, timeIn: ins[0] || '', timeOut: d.open ? '' : (outs[outs.length - 1] || ''), open: d.open, auto: (d.shifts || []).some(function (x) { return x.auto; }), hours: d.hours, hourCost: d.hoursCost,
             units: d.units, commission: d.commission, total: d.pay };
         });
       var sum = function (k) { return Math.round(rows.reduce(function (a, x) { return a + (Number(x[k]) || 0); }, 0) * 100) / 100; };
