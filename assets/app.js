@@ -1891,6 +1891,46 @@
   }
 
   /* ---------------- management reports: cash, shifts & pay, days */
+  /* v1.31: what came in and where it is now, for reconciliation (top of the Cash tab) */
+  function cashSummary(ev, c) {
+    var el = document.getElementById('cashSum');
+    if (!el) return;
+    var draw = function (p) {
+      el = document.getElementById('cashSum');
+      if (!el) return;
+      var d = p ? p.dashboard : null, fx = p && p.fxRate ? Number(p.fxRate) : 0;
+      var lbp = function (n) { return num(Math.round(n)) + ' LBP'; };
+      var both = function (u, l) { return '<b>' + money(Math.round(u * 100) / 100) + '</b>' + (l ? '<span class="cs-l">+ ' + lbp(l) + '</span>' : ''); };
+      var colU = c.received.usd - c.given.usd, colL = c.received.lbp - c.given.lbp;
+      var whish = d ? d.onlineWhish || 0 : null, card = d ? d.onlineCard || 0 : null, other = d ? d.onlineOther || 0 : 0;
+      var total = colU + (fx ? colL / fx : 0) + (d ? whish + card + other : c.online);
+      // the drawer should hold: opening + cash collected + cash added − handed over
+      var shouldU = c.opening.usd + colU + (c.cashIn ? c.cashIn.usd : 0) - c.handedOver.usd;
+      var shouldL = c.opening.lbp + colL + (c.cashIn ? c.cashIn.lbp : 0) - c.handedOver.lbp;
+      var last = (c.counts || [])[0];
+      var gapU = last ? Number(last.diffUsd) || 0 : 0, gapL = last ? Number(last.diffLbp) || 0 : 0;
+      var row = function (label, val, sub, cls) { return '<div class="cs-row' + (cls ? ' ' + cls : '') + '"><span>' + label + (sub ? '<small>' + sub + '</small>' : '') + '</span><span class="cs-v">' + val + '</span></div>'; };
+      el.innerHTML = '<div class="card card-pad cash-sum"><div class="cs-head"><h2 style="margin:0">Total collected</h2><div class="cs-total">' + money(Math.round(total * 100) / 100) +
+        (fx ? '<small>LBP at ' + num(fx) + ' / $</small>' : '') + '</div></div>' +
+        '<div class="cs-grid"><div>' +
+        row('Cash collected', both(colU, colL), 'sales in cash, less change and refunds') +
+        row('Handed over', both(c.handedOver.usd, c.handedOver.lbp), 'taken out of the drawer') +
+        (c.cashIn && (c.cashIn.usd || c.cashIn.lbp) ? row('Cash added', both(c.cashIn.usd, c.cashIn.lbp), 'brought to the stand') : '') +
+        row('Opening cash', both(c.opening.usd, c.opening.lbp), 'in the drawer at the start') +
+        row('Left in the drawer', both(shouldU, shouldL), 'opening + collected + added − handed over', 'cs-strong') +
+        '</div><div>' +
+        row('Whish', d ? '<b>' + money(whish) + '</b>' : '<span class="muted">…</span>', 'never in the drawer') +
+        row('Card / bank', d ? '<b>' + money(card) + '</b>' : '<span class="muted">…</span>', 'never in the drawer') +
+        (other ? row('Other online', '<b>' + money(other) + '</b>') : '') +
+        row('Last drawer count', last ? (gapU || gapL ? '<b class="neg">' + (gapU ? (gapU > 0 ? '+' : '−') + money(Math.abs(gapU)) : '') + (gapL ? ' ' + (gapL > 0 ? '+' : '−') + lbp(Math.abs(gapL)) : '') + '</b>' : '<b class="good-t">✓ matches</b>') : '<span class="muted">no count yet</span>',
+          last ? esc(last.at) + ' · ' + esc(last.purpose) + ' by ' + esc(last.by) : 'count the cash on a staff phone to check the drawer') +
+        '</div></div></div>';
+    };
+    if (state.pnl && state.pnl.id === ev.id) return draw(state.pnl.data);
+    draw(null);
+    api('pnl', { id: ev.id, writeSheet: false }).then(function (res) { state.pnl = { id: ev.id, data: res.pnl }; draw(res.pnl); }).catch(function () {});
+  }
+
   function viewReport(body, ev, tab) {
     if (!state.report || state.report.id !== ev.id) {
       body.innerHTML = '<div class="loading"><div class="spinner"></div><div>Loading…</div></div>';
@@ -1911,8 +1951,8 @@
     var html = '';
     if (tab === 'cash') {
       var c = r.cash;
-      html = refresh +
-        '<div class="stats stats-4">' +
+      html = refresh + '<div id="cashSum"></div>' +
+        '<h2 class="section-title">Drawer</h2><div class="stats stats-4">' +
         stat('Expected in drawer', money(c.expected.usd) + '<div class="sub">' + lbpTxt(c.expected.lbp) + '</div>') +
         stat('Opening cash', money(c.opening.usd) + '<div class="sub">' + lbpTxt(c.opening.lbp) + '</div>') +
         stat('Cash taken − given', money(c.received.usd - c.given.usd) + '<div class="sub">' + lbpTxt(c.received.lbp - c.given.lbp) + '</div>') +
@@ -1993,6 +2033,7 @@
         (r.demo && (r.demo.plays || r.demo.customers) ? '<p class="small muted">Demo counter: ' + num(r.demo.plays) + ' plays, ' + num(r.demo.customers) + ' customers activated.</p>' : '');
     }
     body.innerHTML = html;
+    if (tab === 'cash') cashSummary(ev, r.cash);
     document.getElementById('repRefresh').onclick = function () { state.report = null; viewReport(body, ev, tab); };
     Array.prototype.forEach.call(body.querySelectorAll('[data-share-day]'), function (b) {
       b.onclick = function () { window.SHN_POS.shareSummary({ eventId: ev.id, token: getToken(), day: Number(b.getAttribute('data-share-day')) }); };
