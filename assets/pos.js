@@ -2122,7 +2122,6 @@
     var expS = function (p) { return st.exp[p.ref] != null ? st.exp[p.ref] : expNow(p); };
     var soldSince = function (p) { return st.exp[p.ref] != null ? Math.max(0, st.exp[p.ref] - expNow(p)) : 0; };
     var blankS = function (p) { var v = st.values[p.ref] || {}; return v.s === '' || v.s == null; };
-    var blankD = function (p) { var v = st.values[p.ref] || {}; return !!p.demo && (v.d === '' || v.d == null); };
     var diffTxt = function (n) { return n === 0 ? '✓ matches' : (n > 0 ? '+' : '') + n; };
     var banner = '';
     if (flags) {
@@ -2220,7 +2219,7 @@
       if (!revealed || !flags || !flags[ref]) return;
       var tr = row(ref), p = product(pos, ref), v = st.values[ref] || {};
       if (!tr || !p) return;
-      ['s', 'd'].forEach(function (k) {
+      ['s'].forEach(function (k) {
         var el = tr.querySelector('[data-diff="' + k + '"]'), inp = tr.querySelector('[data-k="' + k + '"]');
         if (!el || !inp) return;
         var dlt = (v[k] === '' || v[k] == null ? 0 : Number(v[k])) - (k === 's' ? expS(p) : (p.demo || 0));
@@ -2266,7 +2265,8 @@
     }
     // v1.30: a blank box counts as 0
     var num0 = function (x) { return x === '' || x == null ? 0 : Number(x); };
-    var blanks = function () { return prods.filter(function (p) { return blankS(p) || blankD(p); }); };
+    // v1.31: only sellable units are checked; demo boxes are kept as typed
+    var blanks = function () { return prods.filter(function (p) { return blankS(p); }); };
     var search = root.querySelector('#ctSearch');
     var filterRows = function () {
       var q = (pos.ctQuery || '').trim().toLowerCase(), code = normCode(q);
@@ -2292,7 +2292,6 @@
       b.forEach(function (p) {
         st.values[p.ref] = st.values[p.ref] || {};
         if (blankS(p)) { st.values[p.ref].s = '0'; st.exp[p.ref] = expNow(p); }
-        if (blankD(p)) st.values[p.ref].d = '0';
       });
       keep(); renderCount(pos);
       S.toast(b.length + (b.length === 1 ? ' game set to 0.' : ' games set to 0.'));
@@ -2307,7 +2306,6 @@
         var v = st.values[p.ref] || {};
         var bad = {};
         if (num0(v.s) !== expS(p)) bad.s = true;
-        if (p.demo && num0(v.d) !== (p.demo || 0)) bad.d = true;
         if (bad.s || bad.d) f[p.ref] = bad;
       });
       st.flags = f; st.checks += 1; st.showAll = false;
@@ -2333,7 +2331,7 @@
       var lines = counted().length ? prods.map(function (p) {
         var v = st.values[p.ref] || {}, fr = (st.first && st.first[p.ref]) || null;
         var num = function (x) { return x === '' || x == null ? '' : Number(x); };
-        return { ref: p.ref, sellable: num0(v.s), demo: p.demo ? num0(v.d) : num(v.d), soldSince: soldSince(p),
+        return { ref: p.ref, sellable: num0(v.s), demo: num(v.d), soldSince: soldSince(p),
           firstSellable: fr ? num(fr.s) : '', firstDemo: fr ? num(fr.d) : '', note: st.notes[p.ref] || '' };
       }) : [];
       var err = !lines.length ? 'Enter at least one quantity.' : !st.by.length ? 'Tap who counted.' : '';
@@ -2866,6 +2864,29 @@
     };
     return loop();
   }
+
+  /* v1.31: tapping a search bar that already has text selects all of it, ready for the next search */
+  (function () {
+    var tapped = null;
+    document.addEventListener('pointerdown', function (e) {
+      var el = e.target;
+      tapped = el && el.tagName === 'INPUT' && el.type === 'search' && el.value && document.activeElement !== el ? el : null;
+    }, true);
+    document.addEventListener('focusin', function (e) {
+      var el = e.target;
+      if (el !== tapped) return;
+      tapped = null;
+      el._selKeep = true;
+      setTimeout(function () { try { el.setSelectionRange(0, el.value.length); } catch (x) { el.select(); } }, 0);
+    }, true);
+    // the end of the same tap would put the cursor back: keep the selection once
+    ['mouseup', 'touchend'].forEach(function (t) {
+      document.addEventListener(t, function (e) {
+        var el = e.target;
+        if (el && el._selKeep) { el._selKeep = false; e.preventDefault(); try { el.setSelectionRange(0, el.value.length); } catch (x) { /* */ } }
+      }, true);
+    });
+  })();
 
   window.SHN_POS = { staff: staff, mount: mount, unmount: unmount, shareSummary: shareSummary, busy: busyNow, waiting: waitingNow, flushNow: flushNow };
 })();
