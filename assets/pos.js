@@ -2135,6 +2135,15 @@
       '<section class="co-card">' + purposeHtml(pos, st.purpose, 'stock') +
       '<div class="search-wrap ct-search"><input class="input" id="ctSearch" type="search" placeholder="Search a game, ref code or barcode" value="' + S.esc(pos.ctQuery || '') + '" autocomplete="off" enterkeyhint="search">' +
       '<button class="scan-btn" id="countScan" type="button" aria-label="Scan to count" title="Scan to count">' + ICONS.scan + '</button></div>' +
+      (function () { // v1.31: category filters, like the POS ("All" shows everything again)
+        var cats = [];
+        prods.forEach(function (p) { if (p.category && cats.indexOf(p.category) < 0) cats.push(p.category); });
+        cats.sort();
+        if (cats.indexOf(pos.ctCat) < 0) pos.ctCat = '';
+        return cats.length > 1 ? '<div class="chips pos-chips ct-chips">' + [''].concat(cats).map(function (c) {
+          return '<button class="chip' + ((pos.ctCat || '') === c ? ' active' : '') + '" data-ctcat="' + S.esc(c) + '">' + (c ? S.esc(c) : 'All') + '</button>';
+        }).join('') + '</div>' : '';
+      })() +
       '<div class="count-tools">' + (flags ? '<button class="link-btn" id="ctAll">' + (st.showAll ? 'Show only the games to recount' : 'Show all games') + '</button>' : '') +
       '<button class="link-btn" id="ctZero">Fill blanks with 0</button></div></section>' +
       banner +
@@ -2274,17 +2283,25 @@
         var p = product(pos, tr.getAttribute('data-ref'));
         var f = flags && flags[tr.getAttribute('data-ref')];
         var hit = !q || (p && (p.name.toLowerCase().indexOf(q) >= 0 || String(p.ref).toLowerCase().indexOf(q) >= 0 || (p.barcodes || []).some(function (b) { return normCode(b) === code; })));
+        if (pos.ctCat && p && p.category !== pos.ctCat) hit = false;
         tr.hidden = !hit || (filtering && !f && !q);
       });
     };
     search.oninput = function () { pos.ctQuery = this.value; filterRows(); };
+    Array.prototype.forEach.call(root.querySelectorAll('[data-ctcat]'), function (b) {
+      b.onclick = function () {
+        pos.ctCat = b.getAttribute('data-ctcat');
+        Array.prototype.forEach.call(root.querySelectorAll('[data-ctcat]'), function (x) { x.classList.toggle('active', x === b); });
+        filterRows();
+      };
+    });
     search.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter') return;
       e.preventDefault();
       var hit = byBarcode(pos, search.value) || prods.filter(function (p) { return !row(p.ref).hidden; })[0];
       if (hit) { var tr = row(hit.ref), i = tr && tr.querySelector('[data-k="s"]'); if (i && !i.disabled) { i.focus(); i.select(); } }
     });
-    if (pos.ctQuery) filterRows();
+    if (pos.ctQuery || pos.ctCat) filterRows();
     var zero = root.querySelector('#ctZero');
     if (zero) zero.onclick = function () {
       var b = blanks();
@@ -2309,7 +2326,7 @@
         if (bad.s || bad.d) f[p.ref] = bad;
       });
       st.flags = f; st.checks += 1; st.showAll = false;
-      pos.ctQuery = '';
+      pos.ctQuery = ''; pos.ctCat = '';
       keep();
       renderCount(pos);
       window.scrollTo(0, 0);
@@ -2348,7 +2365,7 @@
       enqueue(pos, { qid: count.id, type: 'count', count: count });
       pos.countState = null;
       drop('shn-countdraft-' + pos.eventId);
-      pos.ctQuery = '';
+      pos.ctQuery = ''; pos.ctCat = '';
       S.toast('Count submitted: ' + lines.length + ' product' + (lines.length === 1 ? '' : 's') + '.');
       backFromStep(pos);
       flush(pos);

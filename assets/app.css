@@ -1182,3 +1182,4 @@ button.day-banner.count-draft { display: block; width: 100%; text-align: left; b
 .mv-line .qty { flex: 0 0 auto; }
 .mv-line .qbtn { width: 38px; height: 38px; border-radius: 10px; border: 1px solid #e3e0da; background: #fff; font-size: 20px; cursor: pointer; }
 .mv-line .mv-q { width: 56px; text-align: center; padding: 8px 4px; }
+.ct-chips { margin-top: 10px; }
