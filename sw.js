@@ -1,5 +1,5 @@
 /* SHN LEB Events — offline support: keeps the app and product pictures on the device. */
-var CACHE = 'shn-leb-events-v43';
+var CACHE = 'shn-leb-events-v44';
 var SHELL = ['./', 'index.html', 'config.js', 'assets/app.css', 'assets/app.js', 'assets/pos.js', 'assets/promoters.js', 'assets/pdash.js', 'assets/vendor/qrcode.js', 'assets/vendor/zxing.min.js', 'assets/whish.png',
   'assets/logo-white.png', 'assets/logo-round.png', 'assets/logo-dark.png', 'assets/icon-64.png', 'assets/icon-192.png'];
 
@@ -31,13 +31,17 @@ self.addEventListener('fetch', function (e) {
   }
 
   // the app itself: newest version when online, saved copy when offline
+  // (a failed or bad answer, e.g. during a site update, falls back to the saved copy of that same file;
+  //  only a page load ever falls back to index.html, never a style sheet or script)
   if (url.origin === location.origin) {
+    var saved = function () { return caches.match(req, { ignoreSearch: true }); };
     e.respondWith(fetch(req).then(function (res) {
+      if (!res.ok) return saved().then(function (hit) { return hit || res; });
       var copy = res.clone();
       caches.open(CACHE).then(function (c) { c.put(req, copy); });
       return res;
     }).catch(function () {
-      return caches.match(req, { ignoreSearch: true }).then(function (hit) { return hit || caches.match('index.html'); });
+      return saved().then(function (hit) { return hit || (req.mode === 'navigate' ? caches.match('index.html') : Response.error()); });
     }));
   }
 });

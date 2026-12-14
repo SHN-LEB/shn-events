@@ -8,7 +8,7 @@
   <title>Events</title>
   <link rel="icon" type="image/png" href="assets/icon-64.png">
   <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-icon-180.png?v=2">
-  <link rel="stylesheet" href="assets/app.css?v=40">
+  <link rel="stylesheet" href="assets/app.css?v=40" id="appCss">
 </head>
 <body>
   <header class="topbar">
@@ -23,6 +23,25 @@
   <main id="app" class="app" aria-live="polite"></main>
   <div class="app-ver" id="appVer"></div>
   <div id="toast" class="toast" role="status" hidden></div>
+  <script>
+    /* if the style sheet did not load (bad connection, site updating), load it again, then reload the page once */
+    (function () {
+      function ok() { return !!getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(); }
+      function check() {
+        if (ok()) return;
+        var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'assets/app.css?retry=' + Date.now();
+        l.onload = function () { if (!ok()) again(); };
+        l.onerror = again;
+        document.head.appendChild(l);
+      }
+      function again() {
+        try { if (sessionStorage.getItem('cssRetry')) return; sessionStorage.setItem('cssRetry', '1'); } catch (e) { return; }
+        setTimeout(function () { location.reload(); }, 1500);
+      }
+      if (document.readyState === 'complete') check(); else window.addEventListener('load', check);
+      window.addEventListener('load', function () { setTimeout(function () { try { if (ok()) sessionStorage.removeItem('cssRetry'); } catch (e) { /* */ } }, 3000); });
+    })();
+  </script>
   <script src="config.js?v=11"></script>
   <script src="assets/vendor/qrcode.js?v=1"></script>
   <script src="assets/pos.js?v=28"></script>
