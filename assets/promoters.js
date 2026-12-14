@@ -662,8 +662,8 @@
     var m = print ? usd2 : S.money;
     var h = function (v) { return Number(v).toFixed(2); };
     var cls = print ? 'slip' : 'tbl ps-tbl';
-    return '<table class="' + cls + '"><thead><tr><th>Day</th><th>Time in</th><th>Time out</th><th class="num">Hours</th><th class="num">Day cost</th>' +
-      '<th class="num">Games sold</th><th class="num">Commission</th><th class="num">Total</th></tr></thead><tbody>' +
+    return '<table class="' + cls + '"><thead><tr><th>Day</th><th>Time in</th><th>Time out</th><th class="num">Hours</th><th class="num">Hours amount</th>' +
+      '<th class="num">Commission</th><th class="num">Commission amount</th><th class="num">Total</th></tr></thead><tbody>' +
       (ps.rows.length ? ps.rows.map(function (d) {
         if (d.section) return '<tr class="ps-sec"><td colspan="8"><b>' + S.esc(d.section) + '</b>' + (d.note ? ' <span class="' + (print ? '' : 'small muted') + '">· ' + S.esc(d.note) + '</span>' : '') + '</td></tr>';
         return '<tr><td>' + S.esc(fmtDate(d.date)) + '</td><td>' + S.esc(d.timeIn || '–') + '</td><td>' + (d.timeOut ? S.esc(d.timeOut) + (d.auto ? ' <span class="' + (print ? '' : 'neg small') + '">auto, please check</span>' : '') : (d.open ? '<span class="' + (print ? '' : 'neg') + '">Not clocked out</span>' : '–')) + '</td>' +
@@ -725,7 +725,7 @@
     return logoP.then(function (logo) {
       var W = 1240, pad = 50, rowH = 58;
       var F = '-apple-system, Segoe UI, Roboto, Arial, sans-serif';
-      var cols = [['Day', 190, 'l'], ['In', 100, 'l'], ['Out', 140, 'l'], ['Hours', 110, 'r'], ['Day cost', 150, 'r'], ['Games', 120, 'r'], ['Commission', 170, 'r'], ['Total', 160, 'r']];
+      var cols = [['Day', 170, 'l'], ['In', 85, 'l'], ['Out', 115, 'l'], ['Hours', 95, 'r'], ['Hours amount', 160, 'r'], ['Commission', 140, 'r'], ['Commission amount', 220, 'r'], ['Total', 155, 'r']];
       var H = 330 + (ps.rows.length + 2) * rowH + 130;
       var c = document.createElement('canvas'); c.width = W; c.height = H;
       var x = c.getContext('2d');
@@ -753,7 +753,7 @@
         y += rowH;
         x.fillStyle = '#e3ddd5'; x.fillRect(pad - 12, y - 1, W - 2 * pad + 24, 1);
       };
-      drawRow(cols.map(function (cc) { return cc[0]; }), { bg: '#ece5db', color: '#5e5852', size: 22, bold: true });
+      drawRow(cols.map(function (cc) { return cc[0]; }), { bg: '#ece5db', color: '#5e5852', size: 19, bold: true });
       ps.rows.forEach(function (d, i) {
         if (d.section) {
           x.fillStyle = '#231F20'; x.fillRect(pad - 12, y, W - 2 * pad + 24, rowH);
@@ -761,7 +761,7 @@
           if (d.note) { x.textAlign = 'right'; x.fillStyle = '#c9c3bd'; x.font = '22px ' + F; x.fillText(d.note, W - pad, y + rowH / 2 + 8); x.textAlign = 'left'; }
           y += rowH; return;
         }
-        drawRow([fmtDate(d.date), d.timeIn || '–', d.timeOut ? d.timeOut + (d.auto ? ' auto' : '') : (d.open ? 'not out' : '–'), d.hours.toFixed(2), money2(d.hourCost), S.num(d.units), money2(d.commission), money2(d.total)],
+        drawRow([fmtDate(d.date), d.timeIn || '–', d.timeOut ? d.timeOut + (d.auto ? ' ⚠' : '') : (d.open ? 'not out' : '–'), d.hours.toFixed(2), money2(d.hourCost), S.num(d.units), money2(d.commission), money2(d.total)],
           { bg: i % 2 ? '#fbf8f4' : '#fff', boldLast: true, colors: { 2: d.timeOut ? null : '#b42318' } });
       });
       x.fillStyle = '#231F20'; x.fillRect(pad - 12, y, W - 2 * pad + 24, 3);

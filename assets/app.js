@@ -1980,7 +1980,7 @@
       r.pay.forEach(function (d) { var p = people[d.name] = people[d.name] || { hours: 0, cost: 0, comm: 0, pay: 0 }; p.hours += d.hours; p.cost += d.hoursCost; p.comm += d.commission; p.pay += d.pay; });
       html = refresh +
         '<h2 class="section-title" style="margin-top:0">Totals per person</h2>' +
-        (Object.keys(people).length ? '<div class="card table-wrap"><table class="tbl"><thead><tr><th>Employee</th><th class="num">Hours</th><th class="num">Hours pay</th><th class="num">Commission</th><th class="num">Total pay</th></tr></thead><tbody>' +
+        (Object.keys(people).length ? '<div class="card table-wrap"><table class="tbl"><thead><tr><th>Employee</th><th class="num">Hours</th><th class="num">Hours amount</th><th class="num">Commission amount</th><th class="num">Total pay</th></tr></thead><tbody>' +
           Object.keys(people).sort().map(function (n) {
             var p = people[n];
             return '<tr><td><b>' + esc(n) + '</b></td><td class="num">' + p.hours.toFixed(2) + '</td><td class="num">' + money(p.cost) + '</td><td class="num">' + money(p.comm) + '</td><td class="num"><b>' + money(p.pay) + '</b></td></tr>';
