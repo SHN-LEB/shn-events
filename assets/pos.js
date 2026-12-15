@@ -2720,7 +2720,7 @@
       var bw = (W - 2 * pad - 24) / 2;
       var hit = d.targetSales ? (d.sales >= d.targetSales ? '✓ target ' + S.money(d.targetSales) : 'target ' + S.money(d.targetSales)) : '';
       box(pad, y, bw, 'Sales', S.money(d.sales), hit, '#EB5C24');
-      box(pad + bw + 24, y, bw, 'Units sold', String(d.units), d.tickets + (d.tickets === 1 ? ' sale' : ' sales') + ' · avg ' + S.money(d.avgTicket));
+      box(pad + bw + 24, y, bw, 'Units sold', String(d.units), d.tickets + (d.tickets === 1 ? ' sale' : ' sales') + (d.units ? ' · avg ' + S.money(Math.round(d.sales / d.units * 100) / 100) + ' per game' : ''));
       y += 174;
       box(pad, y, bw, 'Cash · Online', S.money(d.cash), S.money(d.online) + ' online' + (d.returns ? ' · returns ' + S.money(d.returns) : ''));
       box(pad + bw + 24, y, bw, 'Demo plays', String(d.demoPlays), d.customersActivated + ' customers activated' + (d.contacts ? ' · ' + d.contacts + ' contacts' : ''));
