@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.32.0';
+const APP_VERSION = '1.33.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -115,7 +115,7 @@ const EVENT_TABS = [
     'External Product', 'Ref Code', 'Category', 'Price (USD)', 'Opening Qty', 'Demo Qty', 'Partner', 'Pay Type (Fixed/%)', 'Pay Value', 'Picture URL', '',
     'All Products (auto)']],
   ['Stock Moves', ['Date', 'Ref Code', 'Product', 'Qty (+refill / -return)', 'Note']],
-  ['Sales', ['Sale ID', 'Line', 'Date', 'Time', 'Seller', 'Ref Code', 'Product', 'Category', 'Qty', 'Unit Price (USD)', 'Discount %', 'Line Total (USD)', 'Payment Method', 'Online (USD)', 'Received USD', 'Received LBP', 'Change USD', 'Change LBP', 'Rounding (USD)', 'VAT (USD)', 'Void', 'Void Reason', 'Logged At', 'Note', 'Return Of']],
+  ['Sales', ['Sale ID', 'Line', 'Date', 'Time', 'Seller', 'Ref Code', 'Product', 'Category', 'Qty', 'Unit Price (USD)', 'Discount %', 'Line Total (USD)', 'Payment Method', 'Online (USD)', 'Received USD', 'Received LBP', 'Change USD', 'Change LBP', 'Rounding (USD)', 'VAT (USD)', 'Void', 'Void Reason', 'Logged At', 'Note', 'Return Of', 'Game Family']],
   ['Shifts', ['Date', 'Employee', 'Clock In', 'Clock Out', 'Hours', 'Note']],
   ['Cash', ['Entry ID', 'Date Time', 'Kind', 'USD', 'LBP', 'Counted / Handed By', 'Handed To', 'Note', 'Expected USD', 'Expected LBP', 'Diff USD', 'Diff LBP', 'Purpose', 'Day', 'Banknotes']],
   ['Counts', ['Count ID', 'Counted At', 'Ref Code', 'Product', 'Expected Sellable', 'Counted Sellable', 'Diff Sellable', 'Expected Demo', 'Counted Demo', 'Diff Demo', 'Counted By', 'Purpose', 'Day',
@@ -185,6 +185,7 @@ function setup() {
     if (!ev.sheetId || isDone(ev.sheetId)) return;
     if (timeUp()) { left++; return; }
     try { const ess = openSS_(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); }
+      try { upgradeSales_(ess, setupCatalogue_()); } catch (e) { Logger.log('Sales Game Family / dates, ' + ev.name + ': ' + e); }
       try { addLiveColumns_(ess); } catch (e) { Logger.log('Live stock columns, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
     markDone(ev.sheetId); done++;
@@ -268,10 +269,22 @@ function lateTab_(ss, name) {
 }
 
 function writeHeader_(sh, headers) {
+  headers = sheetOrder_(headers);
   sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
   headers.forEach(function (h, i) { if (h) sh.getRange(1, i + 1).setBackground('#eef1f6'); });
   sh.setFrozenRows(1);
   formatAmounts_(sh);
+}
+
+/* v1.33: where a column added later sits in a new sheet (the app finds columns by header, so the order is free) */
+const SHEET_AFTER = { 'Game Family': 'Category' };
+function sheetOrder_(headers) {
+  const out = headers.slice();
+  Object.keys(SHEET_AFTER).forEach(function (h) {
+    const i = out.indexOf(h), j = out.indexOf(SHEET_AFTER[h]);
+    if (i > j + 1 && j >= 0 && out.indexOf('Sale ID') === 0) { out.splice(i, 1); out.splice(j + 1, 0, h); }
+  });
+  return out;
 }
 
 /* ------------------------------------------------------------------ v1.22 thousands commas */
@@ -649,6 +662,7 @@ function wrapTable_(sh) {
   const values = function () {
     const all = sh.getDataRange().getValues();
     const map = mapOf(all[0] || []);
+    if (name === 'Sales') saleStampsText_(sh, all, map);
     if (map.identity) return all;
     const width = Math.max(map.canon.length, all[0] ? all[0].length : 0);
     return all.map(function (row) {
@@ -679,6 +693,83 @@ function wrapTable_(sh) {
     const v = t[p];
     return typeof v === 'function' ? v.bind(t) : v;
   } });
+}
+
+/* v1.33: Sales Date and Time are real dates in the sheet (for pivots); the app keeps reading them as "2026-12-14" and "19:46" */
+function saleStampsText_(sh, all, map) {
+  const dc = map.identity ? 3 : map.idx[2] + 1, tc = map.identity ? 4 : map.idx[3] + 1;
+  let disp = null;
+  for (let i = 1; i < all.length; i++) {
+    const r = all[i];
+    if (dc > 0 && r[dc - 1] instanceof Date) r[dc - 1] = dateStr_(r[dc - 1]);
+    if (tc > 0 && r[tc - 1] instanceof Date) {
+      if (!disp) disp = sh.getRange(1, tc, all.length, 1).getDisplayValues();
+      r[tc - 1] = clockText_(disp[i] ? disp[i][0] : '') || timeStr_(r[tc - 1]);
+    }
+  }
+}
+/* "7:46 PM", "19:46:00", "19:46" -> "19:46" */
+function clockText_(v) {
+  const m = String(v || '').match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?/);
+  if (!m) return '';
+  let h = Number(m[1]);
+  if (m[3]) { const pm = /p/i.test(m[3]); if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12; }
+  return ('0' + h).slice(-2) + ':' + m[2];
+}
+/* writes sale lines (app order). Date and Time go in as real dates; Game Family only once the tab has it */
+function writeSaleRows_(sh, rows) {
+  if (!sh.colOf || !sh.colOf('Game Family')) rows = rows.map(function (r) { return r.slice(0, 25); });
+  const start = sh.getLastRow() + 1, n = rows.length;
+  sh.getRange(start, 1, n, 2).setNumberFormat('@');
+  sh.getRange(start, 3, n, 1).setNumberFormat('yyyy-mm-dd');
+  sh.getRange(start, 4, n, 1).setNumberFormat('hh:mm');
+  sh.getRange(start, 6, n, 1).setNumberFormat('@');
+  sh.getRange(start, 25, n, 1).setNumberFormat('@');
+  if (rows[0].length > 25) sh.getRange(start, 26, n, 1).setNumberFormat('@');
+  sh.getRange(start, 1, n, rows[0].length).setValues(rows);
+}
+/* v1.33, at setup: Game Family next to Category in Sales (filled for past sales from the catalogue), and Date / Time as real dates */
+function upgradeSales_(ss, catalogue) {
+  const wsh = ss.getSheetByName('Sales');
+  if (!wsh) return;
+  const sh = rawOf_(wsh);
+  const last = sh.getLastRow();
+  if (!rawColOf_(sh, 'Game Family')) {
+    const cc = rawColOf_(sh, 'Category');
+    if (cc) {
+      wsh.insertColumnsAfter(cc, 1);
+      sh.getRange(1, cc + 1).setValue('Game Family').setFontWeight('bold').setBackground('#eef1f6');
+      sh.setColumnWidth(cc + 1, 140);
+      if (last > 1) {
+        const byRef = {}, byName = {};
+        (catalogue || []).forEach(function (c) { if (c[1]) byRef[String(c[1])] = c[4]; byName[normKey_(c[0])] = c[4]; });
+        const rc = rawColOf_(sh, 'Ref Code'), pc = rawColOf_(sh, 'Product');
+        const refs = rc ? sh.getRange(2, rc, last - 1, 1).getValues() : [], names = pc ? sh.getRange(2, pc, last - 1, 1).getValues() : [];
+        const vals = [];
+        for (let i = 0; i < last - 1; i++) {
+          const f = byRef[String(refs[i] ? refs[i][0] : '').trim()] || byName[normKey_(names[i] ? names[i][0] : '')] || '';
+          vals.push([String(f).trim()]);
+        }
+        sh.getRange(2, cc + 1, last - 1, 1).setNumberFormat('@').setValues(vals);
+      }
+    }
+  }
+  [['Date', 'yyyy-mm-dd'], ['Time', 'hh:mm']].forEach(function (f) {
+    const c = rawColOf_(sh, f[0]);
+    if (!c) return;
+    if (last > 1) {
+      const rg = sh.getRange(2, c, last - 1, 1);
+      const vals = rg.getValues(), disp = rg.getDisplayValues();
+      const out = vals.map(function (v, i) {
+        const x = v[0];
+        if (x === '' || x == null) return [''];
+        if (f[0] === 'Date') return [x instanceof Date ? dateStr_(x) : String(x).trim()];
+        return [clockText_(x instanceof Date ? disp[i][0] : x) || String(x)];
+      });
+      rg.setNumberFormat(f[1]).setValues(out);
+    }
+    sh.getRange(Math.max(2, last + 1), c, Math.max(1, sh.getMaxRows() - Math.max(1, last)), 1).setNumberFormat(f[1]);
+  });
 }
 
 /* a range over columns that are not next to each other in the sheet: every call goes to each part */
@@ -1270,9 +1361,13 @@ function liveFormulas_(lst) {
   const L = function (h, def) { return colLetter_(rawColOf_(lst, h) || def); };
   const N = L('Product', LIST_NAME_COL), O = L('Opening Qty', LIST_NAME_COL + 1);
   const mc = rawColOf_(lst, 'Stock Moves (auto)') || LIVE_COL;
+  let sal = null;
+  try { sal = rawOf_(lst.getParent().getSheetByName('Sales')); } catch (e) { /* */ }
+  const SL = function (h, def) { return colLetter_((sal && rawColOf_(sal, h)) || def); };
+  const SP = SL('Product', 7), SV = SL('Void', 21), SQ = SL('Qty', 9);
   const M = colLetter_(mc), S = colLetter_(mc + 1);
   lst.getRange(1, mc).setFormula('={"Stock Moves (auto)";ARRAYFORMULA(IF(' + N + '2:' + N + '="","",SUMIF(\'Stock Moves\'!C2:C,' + N + '2:' + N + ',\'Stock Moves\'!D2:D)))}');
-  lst.getRange(1, mc + 1).setFormula('={"Sold (auto)";ARRAYFORMULA(IF(' + N + '2:' + N + '="","",SUMIF(Sales!G2:G&"|"&Sales!U2:U,' + N + '2:' + N + '&"|",Sales!I2:I)))}');
+  lst.getRange(1, mc + 1).setFormula('={"Sold (auto)";ARRAYFORMULA(IF(' + N + '2:' + N + '="","",SUMIF(Sales!' + SP + '2:' + SP + '&"|"&Sales!' + SV + '2:' + SV + ',' + N + '2:' + N + '&"|",Sales!' + SQ + '2:' + SQ + ')))}');
   lst.getRange(1, mc + 2).setFormula('={"Live Stock (auto)";ARRAYFORMULA(IF(' + N + '2:' + N + '="","",' + O + '2:' + O + '+' + M + '2:' + M + '-' + S + '2:' + S + '))}');
   lst.getRange(2, mc, MAX_ROWS, 3).setDataValidation(null).setNumberFormat('#,##0').setFontColor('#6b6b6b').setFontStyle('italic');
   lst.getRange(1, mc, 1, 3).setBackground('#a4c2f4').setFontWeight('bold');
@@ -1928,13 +2023,9 @@ function recordSale_(id, sale) {
       const lineNote = [first ? note : '', l.note].filter(Boolean).join(' | ');
       return [saleId, i + 1, date, time, seller, l.ref, it.name, it.category, l.qty, it.price, l.pct, l.total,
         methodLabel_(method, sale.channel), first ? online : '', first ? recvUsd : '', first ? recvLbp : '', first ? changeUsd : '', first ? changeLbp : '',
-        first ? rounding : '', round2_(l.total * VAT_PCT / (100 + VAT_PCT)), '', '', loggedAt, lineNote];
+        first ? rounding : '', round2_(l.total * VAT_PCT / (100 + VAT_PCT)), '', '', loggedAt, lineNote, '', String(it.family || '').trim()];
     });
-    const start = salesSheet.getLastRow() + 1;
-    salesSheet.getRange(start, 1, rows.length, 3).setNumberFormat('@');
-    salesSheet.getRange(start, 4, rows.length, 1).setNumberFormat('@');
-    salesSheet.getRange(start, 6, rows.length, 1).setNumberFormat('@');
-    salesSheet.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
+    writeSaleRows_(salesSheet, rows);
     return saleSummaries_([existing[0]].concat(rows), 1)[0];
   } finally {
     lock.releaseLock();
@@ -2007,14 +2098,9 @@ function recordReturn_(id, ret) {
       return [retId, i + 1, date, time, String(o[4]), String(o[5]), String(o[6]), String(o[7]), -l.qty, Number(o[9]) || 0, Number(o[10]) || 0, -l.total,
         method === 'Online' ? methodLabel_('Online', channelOf_(lines[0].o[12])) : method, first ? (method === 'Online' ? -due : 0) : '', first ? 0 : '', first ? 0 : '', first ? refundUsd : '', first ? refundLbp : '',
         first ? rounding : '', round2_(-l.total * VAT_PCT / (100 + VAT_PCT)), '', '', loggedAt,
-        first ? [String(ret.note || '').slice(0, 200), retApproved ? 'Approved with manager PIN' : ''].filter(Boolean).join(' | ') : '', saleId];
+        first ? [String(ret.note || '').slice(0, 200), retApproved ? 'Approved with manager PIN' : ''].filter(Boolean).join(' | ') : '', saleId, String(o[25] || '').trim()];
     });
-    const start = sh.getLastRow() + 1;
-    sh.getRange(start, 1, out.length, 3).setNumberFormat('@');
-    sh.getRange(start, 4, out.length, 1).setNumberFormat('@');
-    sh.getRange(start, 6, out.length, 1).setNumberFormat('@');
-    sh.getRange(start, 25, out.length, 1).setNumberFormat('@');
-    sh.getRange(start, 1, out.length, out[0].length).setValues(out);
+    writeSaleRows_(sh, out);
     return saleSummaries_([rows[0]].concat(out), 1)[0];
   } finally {
     lock.releaseLock();
@@ -3022,7 +3108,7 @@ function pnl_(id, writeSheet, day) {
 
   let total = 0, shn = 0, ext = 0, vat = 0, online = 0, units = 0, returns = 0, discounts = 0;
   const byChannel = { Whish: 0, Card: 0, other: 0 };
-  const byDay = {}, byCat = {}, byProduct = {}, bySeller = {}, byPartner = {}, tickets = {};
+  const byDay = {}, byCat = {}, byProduct = {}, bySeller = {}, byPartner = {}, byFam = {}, tickets = {};
   sales.forEach(function (r) {
     const ref = String(r[5]), q = Number(r[8]) || 0, t = Number(r[11]) || 0, it = items[ref];
     const isExt = it ? it.consignment : /^C\d+$/.test(ref);
@@ -3048,6 +3134,8 @@ function pnl_(id, writeSheet, day) {
     const cat = String(r[7] || 'Other');
     const c = byCat[cat] = byCat[cat] || { name: cat, sales: 0, units: 0 };
     c.sales = round2_(c.sales + t); c.units += q;
+    const fam = String(r[25] || (it && it.family) || '').trim();
+    if (fam) { const fm = byFam[fam] = byFam[fam] || { name: fam, sales: 0, units: 0 }; fm.sales = round2_(fm.sales + t); fm.units += q; }
     const pr = byProduct[ref] = byProduct[ref] || { ref: ref, name: String(r[6]), sales: 0, units: 0 };
     pr.sales = round2_(pr.sales + t); pr.units += q;
     const sels = sellersOf_(r[4]);
@@ -3092,6 +3180,7 @@ function pnl_(id, writeSheet, day) {
       days: days, avgPerDay: avg(days, function (d) { return d.sales; }), avgUnitsPerDay: avg(days, function (d) { return d.units; }),
       weekday: { days: days.filter(function (d) { return !d.weekend; }).length, avgSales: avg(days.filter(function (d) { return !d.weekend; }), function (d) { return d.sales; }) },
       weekend: { days: days.filter(function (d) { return d.weekend; }).length, avgSales: avg(days.filter(function (d) { return d.weekend; }), function (d) { return d.sales; }) },
+      families: Object.keys(byFam).map(function (k) { return byFam[k]; }).sort(function (a, b) { return b.sales - a.sales || b.units - a.units; }),
       categories: Object.keys(byCat).map(function (k) { return byCat[k]; }).sort(function (a, b) { return b.sales - a.sales; }),
       products: Object.keys(byProduct).map(function (k) { return byProduct[k]; }).sort(function (a, b) { return b.units - a.units || b.sales - a.sales; }).slice(0, 15),
       sellers: Object.keys(bySeller).map(function (k) { return bySeller[k]; }).sort(function (a, b) { return b.sales - a.sales; }),

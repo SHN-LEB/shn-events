@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.32.0';
+  var APP_VERSION = '1.33.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -2265,6 +2265,13 @@
         }).join('') : '<p class="muted">No sales yet.</p>') +
         '<p class="small muted">Weekdays: ' + money(d.weekday.avgSales) + ' a day (' + d.weekday.days + ' days) · Weekends: ' + money(d.weekend.avgSales) + ' a day (' + d.weekend.days + ' days)</p></div>' +
         '<div class="card card-pad"><h3>By category</h3>' + (d.categories.length ? d.categories.map(function (x) { return bar(esc(x.name), x.sales, maxCat, money(x.sales) + '<div class="pref">' + num(x.units) + ' units</div>'); }).join('') : '<p class="muted">No sales yet.</p>') + '</div>' +
+        (function () {
+          var fam = d.families || [];
+          var mx = Math.max.apply(null, fam.map(function (x) { return x.sales; }).concat([1]));
+          var row = function (x) { return bar(esc(x.name), x.sales, mx, money(x.sales) + '<div class="pref">' + num(x.units) + (x.units === 1 ? ' unit' : ' units') + '</div>'); };
+          return '<div class="card card-pad"><h3>Top game families</h3>' + (fam.length ? fam.slice(0, 10).map(row).join('') +
+            (fam.length > 10 ? '<details class="fam-more"><summary class="small muted">Show ' + num(fam.length - 10) + ' more</summary>' + fam.slice(10).map(row).join('') + '</details>' : '') : '<p class="muted">No sales yet.</p>') + '</div>';
+        })() +
         '<div class="card card-pad"><h3>Top products</h3>' + (d.products.length ? d.products.map(function (x) { return bar(esc(x.name), x.units, maxProd, num(x.units) + ' units<div class="pref">' + money(x.sales) + '</div>'); }).join('') : '<p class="muted">No sales yet.</p>') + '</div>' +
         '<div class="card card-pad"><h3>By seller</h3>' + (d.sellers.length ? d.sellers.map(function (x) { return bar(esc(x.name || '–'), x.sales, maxSeller, money(x.sales) + '<div class="pref">' + num(x.units) + ' units</div>'); }).join('') : '<p class="muted">No sales yet.</p>') + '</div>' +
         ((d.demoProducts || []).length ? '<div class="card card-pad"><h3>Demo plays</h3>' + (function () {
