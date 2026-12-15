@@ -2044,6 +2044,7 @@
       '<section class="co-card"><h3>' + (st.kind === 'in' ? 'Received by' : 'Handed over by') + ' <span class="req">required</span></h3><div id="mvWho">' + multiPicker(pos, st.by, 'mvNames', 'Tap everyone who handled it.') + '</div>' +
       '<div class="field" style="margin-top:10px"><label for="mvNote">Note <span class="opt">optional</span></label><input class="input" id="mvNote" placeholder="e.g. delivered by Roland, 2 boxes" value="' + S.esc(st.note || '') + '"></div></section>' +
       '<div id="mvErr"></div><button class="btn btn-accent btn-big btn-block" id="mvSave">Save ' + (st.kind === 'in' ? 'stock received' : 'stock taken away') + '</button></div>';
+    wireTop(pos, root);
     var redraw = function () { keep(); renderMoves(pos); };
     Array.prototype.forEach.call(root.querySelectorAll('[data-kind]'), function (b) { b.onclick = function () { st.kind = b.getAttribute('data-kind'); redraw(); }; });
     var srch = root.querySelector('#mvSearch');
