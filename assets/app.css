@@ -1196,3 +1196,18 @@ button.day-banner.count-draft { display: block; width: 100%; text-align: left; b
 .cs-l { display: block; font-size: 12px; color: #6b6b73; }
 .cs-strong { background: #faf8f5; margin: 0 -8px; padding: 9px 8px; border-radius: 8px; }
 @media (max-width: 700px) { .cs-grid { grid-template-columns: 1fr; } }
+.tbl.be-tbl .be-my { background: #fffbe6; }
+.be-myq { width: 80px; text-align: right; padding: 4px 6px; font-weight: 700; }
+
+/* v1.32 background refresh icon */
+.bg-sync { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px); left: 50%; transform: translateX(-50%) scale(.8); z-index: 450; display: flex; align-items: center; gap: 6px;
+  background: #fff; color: #EB5C24; border-radius: 999px; padding: 6px; box-shadow: 0 2px 10px rgba(0,0,0,.18); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; }
+.bg-sync.on { opacity: 1; transform: translateX(-50%) scale(1); }
+.bg-sync.spin svg { animation: bgspin .9s linear infinite; }
+.bg-sync.off { color: #8a8a92; padding: 6px 10px; }
+.bg-sync span { font-size: 12px; font-weight: 600; }
+.bg-sync span:empty { display: none; }
+@keyframes bgspin { to { transform: rotate(360deg); } }
+.tbl.be-tbl th, .tbl.be-tbl td { padding-left: 8px; padding-right: 8px; }
+.tbl.be-tbl th { font-size: 12px; white-space: normal; }
+.tbl.be-tbl td:first-child { white-space: normal; min-width: 110px; }

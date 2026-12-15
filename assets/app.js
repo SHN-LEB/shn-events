@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.31.0';
+  var APP_VERSION = '1.32.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -79,8 +79,43 @@
       throw e;
     });
   }
+  /* v1.32: a small spinning ↻ at the top while anything is being loaded or sent; grey "offline" when the server can't be reached */
+  var busy = { n: 0, t: null, offline: false };
+  function busyEl() {
+    var el = document.getElementById('bgSync');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'bgSync'; el.className = 'bg-sync'; el.setAttribute('aria-live', 'polite');
+      el.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg><span></span>';
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+  function busyDraw() {
+    var el = busyEl();
+    var on = busy.n > 0;
+    el.classList.toggle('on', on || busy.offline);
+    el.classList.toggle('spin', on);
+    el.classList.toggle('off', !on && busy.offline);
+    el.querySelector('span').textContent = !on && busy.offline ? 'offline' : '';
+    el.title = on ? 'Updating…' : busy.offline ? 'Offline: what you enter is kept on this device and sent later' : '';
+  }
+  function busyStart() { busy.n++; if (!busy.t) busy.t = setTimeout(function () { busy.t = null; busyDraw(); }, 350); }
+  function busyEnd(offline) {
+    busy.n = Math.max(0, busy.n - 1);
+    if (offline !== undefined) busy.offline = offline;
+    if (!busy.n && busy.t) { clearTimeout(busy.t); busy.t = null; }
+    busyDraw();
+  }
+  window.addEventListener('online', function () { busy.offline = false; busyDraw(); });
+  window.addEventListener('offline', function () { busy.offline = true; busyDraw(); });
+
   function api(action, data, opts) {
     opts = opts || {};
+    busyStart();
+    return apiInner(action, data, opts).then(function (res) { busyEnd(false); return res; }, function (err) { busyEnd(!!(err && err.offline)); throw err; });
+  }
+  function apiInner(action, data, opts) {
     var body = Object.assign({ action: action, token: opts.token || getToken() }, data || {});
     var tries = 0;
     function attempt() {
@@ -1397,6 +1432,11 @@
       out.tPerDay = out.tTotal == null ? null : out.tTotal / days;
       out.t = at(out.tTotal);
     }
+    // v1.32: "Your quantity", a number of games typed in by hand
+    var my = Number(String(b.myQty == null ? '' : b.myQty).replace(/[^0-9.]/g, ''));
+    out.myQty = my > 0 ? my : null;
+    out.my = out.myQty ? at(out.myQty) : null;
+    out.params = { days: days, price: price, cogsPct: n(b.cogsPct), rentPct: n(b.rentPct), otherPct: n(b.otherPct), comm: comm, staffCost: staffCost, rentFixed: n(b.rentFixed), otherFixed: otherFixed };
     return out;
   }
 
@@ -1406,9 +1446,9 @@
     var m = function (v) { return v == null || isNaN(v) ? '–' : '$' + Math.round(v).toLocaleString('en-US'); };
     var n1 = function (v) { return v == null || isNaN(v) ? '–' : String(Math.round(v * 10) / 10); };
     var tLabel = c.targetPct == null ? 'At target profit (not set)' : 'At ' + (Math.round(c.targetPct * 10) / 10) + '% profit';
-    var both = function (label, f) { return [label, c.be ? f(c.be) : '–', c.t ? f(c.t) : '–']; };
-    var rows = [['#Results', 'At break-even', tLabel],
-      ['Games per day', c.bePerDay == null ? '–' : String(Math.ceil(c.bePerDay)), c.tPerDay == null ? '–' : String(Math.ceil(c.tPerDay))],
+    var both = function (label, f) { return [label, c.be ? f(c.be) : '–', c.t ? f(c.t) : '–', c.my ? f(c.my) : '']; };
+    var rows = [['#Results', 'At break-even', tLabel, 'Your quantity'],
+      ['Games per day', c.bePerDay == null ? '–' : String(Math.ceil(c.bePerDay)), c.tPerDay == null ? '–' : String(Math.ceil(c.tPerDay)), c.my ? String(Math.round(c.my.perDay * 10) / 10) : ''],
       both('Games, whole event', function (r) { return String(Math.ceil(r.units)); }),
       both('Sales', function (r) { return m(r.sales); }),
       both('COGS', function (r) { return m(r.cogs); }),
@@ -1472,7 +1512,7 @@
 
     var saver = autosaver(document.getElementById('beState'), function () {
       var save = Object.assign({}, b, { others: b.others.filter(function (o) { return o.label || Number(o.amount); }), savedAt: new Date().toISOString() });
-      try { save.summary = beSummary(save, ev); } catch (e) { delete save.summary; }
+      try { save.summary = beSummary(save, ev); save.params = beCalc(save, ev).params; } catch (e) { delete save.summary; }
       ev.breakeven = JSON.parse(JSON.stringify(save));
       return api('saveBreakeven', { id: ev.id, breakeven: save });
     });
@@ -1549,12 +1589,15 @@
           : '<div class="be-big">' + perDay(c.tPerDay) + '</div><div class="be-unit">games / day</div>') + '</div></div>';
       if (c.be == null) html += '<div class="card card-pad small neg">Each game costs more than it brings in. Raise the price or lower the costs.</div>';
       var row = function (label, f, sub) {
-        return '<tr><td>' + label + (sub ? '<div class="pref">' + sub + '</div>' : '') + '</td><td class="num">' + (c.be ? m0(f(c.be)) : '–') + '</td><td class="num">' + (c.t ? m0(f(c.t)) : '–') + '</td></tr>';
+        return '<tr><td>' + label + (sub ? '<div class="pref">' + sub + '</div>' : '') + '</td><td class="num">' + (c.be ? m0(f(c.be)) : '–') + '</td><td class="num">' + (c.t ? m0(f(c.t)) : '–') + '</td>' +
+          '<td class="num be-my">' + (c.my ? m0(f(c.my)) : '–') + '</td></tr>';
       };
       var rentSub = money(Number(b.rentFixed) || 0) + ' fixed' + (Number(b.rentPct) ? ' + ' + b.rentPct + '% of sales' : '');
       var otherSub = money(c.be ? Math.round(c.be.otherFixed) : 0) + ' fixed' + (Number(b.otherPct) ? ' + ' + b.otherPct + '% of sales' : '');
-      html += '<div class="card table-wrap"><table class="tbl be-tbl"><thead><tr><th></th><th class="num">At break-even</th><th class="num">At ' + esc(tLabel.toLowerCase()) + '</th></tr></thead><tbody>' +
-        '<tr><td>Games sold <span class="pref">whole event</span></td><td class="num">' + (c.be ? Math.ceil(c.be.units) : '–') + '</td><td class="num">' + (c.t ? Math.ceil(c.t.units) : '–') + '</td></tr>' +
+      html += '<div class="card table-wrap"><table class="tbl be-tbl"><thead><tr><th></th><th class="num">At break-even</th><th class="num">At ' + esc(tLabel.toLowerCase()) + '</th><th class="num be-my">Your quantity</th></tr></thead><tbody>' +
+        '<tr><td>Games sold <span class="pref">whole event</span></td><td class="num">' + (c.be ? Math.ceil(c.be.units) : '–') + '</td><td class="num">' + (c.t ? Math.ceil(c.t.units) : '–') + '</td>' +
+        '<td class="num be-my"><input class="input be-myq" id="beMy" inputmode="numeric" placeholder="type" value="' + esc(c.myQty || '') + '"></td></tr>' +
+        '<tr><td>Games per day</td><td class="num">' + (c.bePerDay == null ? '–' : Math.ceil(c.bePerDay)) + '</td><td class="num">' + (c.tPerDay == null ? '–' : Math.ceil(c.tPerDay)) + '</td><td class="num be-my">' + (c.my ? Math.round(c.my.perDay * 10) / 10 : '–') + '</td></tr>' +
         row('<b>Sales</b>', function (r) { return r.sales; }) +
         row('COGS', function (r) { return r.cogs; }, (Number(b.cogsPct) || 0) + '% of sales') +
         row('Staff', function (r) { return r.staff; }, 'hours ' + money(Math.round(c.staffCost)) + ' + commissions') +
@@ -1565,6 +1608,19 @@
         '</tbody></table></div>';
       if (launched) html += '<div id="beActual"></div>';
       document.getElementById('beResults').innerHTML = html;
+      var my = document.getElementById('beMy');
+      my.oninput = function () {
+        if (/[^0-9]/.test(my.value)) my.value = my.value.replace(/[^0-9]/g, '');
+        b.myQty = my.value; markDirty();
+        drawResults(); // the table is drawn again: the box being typed in is put back as it is (focus and cursor kept)
+        var nw = document.getElementById('beMy');
+        if (nw && nw !== my) {
+          my.setAttribute('data-keepcaret', '1');
+          nw.parentNode.replaceChild(my, nw); my.focus();
+          try { my.setSelectionRange(my.value.length, my.value.length); } catch (e) { /* */ }
+          setTimeout(function () { my.removeAttribute('data-keepcaret'); }, 50);
+        }
+      };
       if (launched) drawActual(c);
     }
     function drawActual(c) {

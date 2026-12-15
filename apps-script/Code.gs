@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.31.0';
+const APP_VERSION = '1.32.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -78,9 +78,10 @@ const CATALOG_COL = 11;   // Settings!K
 // v1.26: Units/Box (E) before Product (F); everything after moved one column right. Events made before are moved at setup.
 const LIST_UNITS_COL = 5; // Listing!E (automatic, from the catalogue)
 const LIST_NAME_COL = 6;  // Listing!F Product (then G Opening Qty, H Demo Qty)
-const MAT_COL = 10;       // Listing!J
-const CONS_COL = 14;      // Listing!N
-const ALL_NAMES_COL = 25; // Listing!Y
+const LIVE_COL = 9;       // Listing!I-K (v1.32): Stock Moves, Sold, Live Stock (formulas)
+const MAT_COL = 13;       // Listing!M
+const CONS_COL = 17;      // Listing!Q
+const ALL_NAMES_COL = 28; // Listing!AB
 /* Colour per column group: [tab, first col, last col, header colour, body colour] */
 const BLOCK_COLORS = [
   ['Settings', 1, 3, '#d9d9d9', '#f3f3f3'],                                   // event settings: grey
@@ -88,12 +89,13 @@ const BLOCK_COLORS = [
   ['Settings', CATALOG_COL, CATALOG_COL + 5, '#d9ead3', '#f1f8ee'],           // catalogue: green
   ['Listing', 1, LIST_UNITS_COL, '#a4c2f4', '#c9daf8'],                       // products, automatic part: darker blue
   ['Listing', LIST_NAME_COL, LIST_NAME_COL + 2, '#c9daf8', '#eef4fd'],        // products: blue
+  ['Listing', LIVE_COL, LIVE_COL + 2, '#a4c2f4', '#c9daf8'],                  // stock moves, sold, live stock (formulas): darker blue
   ['Listing', MAT_COL, MAT_COL + 2, '#d9d2e9', '#f4f1fa'],                    // tools & materials: purple
   ['Listing', CONS_COL, CONS_COL + 9, '#fce5cd', '#fef5ec'],                  // external products: orange
   ['Stock Moves', 1, 5, '#d9ead3', '#f1f8ee']                                 // stock moves: green
 ];
 /* Columns filled by formulas: shown in grey italic so nobody types in them */
-const AUTO_COLS = [['Listing', 1, LIST_UNITS_COL], ['Stock Moves', 2, 2]];
+const AUTO_COLS = [['Listing', 1, LIST_UNITS_COL], ['Listing', LIVE_COL, LIVE_COL + 2], ['Stock Moves', 2, 2]];
 
 const DAYS_HEADERS = ['Day', 'Date', 'Opened At', 'Opened By', 'Closed At', 'Closed By', 'Opening Cash Diff USD', 'Opening Cash Diff LBP', 'Opening Stock Diff (units)', 'Closing Cash Diff USD', 'Closing Cash Diff LBP', 'Closing Stock Diff (units)', 'Cash Variance During Day USD', 'Cash Variance During Day LBP', 'Stock Variance During Day (units)', 'Demo Units Missing (closing)', 'Sales (USD)', 'Online (USD)', 'Units Sold', 'Status', 'Day Notes', 'Demo Plays', 'Customers Activated', 'Skipped Steps'];
 const CUSTOMERS_HEADERS = ['Customer ID', 'Added At', 'Name', 'Phone', 'Email', 'Note', 'Sale ID', 'Added By', 'Day'];
@@ -107,7 +109,8 @@ const EVENT_TABS = [
   ['Settings', ['Setting', 'Value', 'Notes', '',
     'Staff Name', 'Hourly Rate (USD)', 'Commission Under Threshold (USD/item)', 'Commission At/Over Threshold (USD/item)', 'Active (Y/N)', '',
     'Catalogue: Product', 'Ref Code', 'Price (USD)', 'Category', 'Game Family', 'Units/Box']],
-  ['Listing', ['Ref Code', 'Category', 'Game Family', 'Price (USD)', 'Units/Box', 'Product', 'Opening Qty', 'Demo Qty', '',
+  ['Listing', ['Ref Code', 'Category', 'Game Family', 'Price (USD)', 'Units/Box', 'Product', 'Opening Qty', 'Demo Qty',
+    'Stock Moves (auto)', 'Sold (auto)', 'Live Stock (auto)', '',
     'Tools & Materials', 'Qty', 'Notes', '',
     'External Product', 'Ref Code', 'Category', 'Price (USD)', 'Opening Qty', 'Demo Qty', 'Partner', 'Pay Type (Fixed/%)', 'Pay Value', 'Picture URL', '',
     'All Products (auto)']],
@@ -181,7 +184,8 @@ function setup() {
   listEvents_().forEach(function (ev) {
     if (!ev.sheetId || isDone(ev.sheetId)) return;
     if (timeUp()) { left++; return; }
-    try { const ess = openSS_(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
+    try { const ess = openSS_(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); }
+      try { addLiveColumns_(ess); } catch (e) { Logger.log('Live stock columns, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
     markDone(ev.sheetId); done++;
   });
@@ -1211,7 +1215,7 @@ function setupCatalogue_() { return SETUP_CAT_ || (SETUP_CAT_ = loadCatalogue_()
 
 /* v1.26: a filter on the long tables (Settings catalogue, Sales, Counts, Cash, Shifts, Listing products). One per tab;
    one already there is left as it is. Others should use Data > Filter views (theirs only). */
-const FILTER_TABS = [['Settings', CATALOG_COL, 6], ['Sales', 1, 0], ['Counts', 1, 0], ['Cash', 1, 0], ['Shifts', 1, 0], ['Listing', 1, LIST_NAME_COL + 2]];
+const FILTER_TABS = [['Settings', CATALOG_COL, 6], ['Sales', 1, 0], ['Counts', 1, 0], ['Cash', 1, 0], ['Shifts', 1, 0], ['Listing', 1, LIVE_COL + 2]];
 function addFilters_(ss) {
   FILTER_TABS.forEach(function (f) {
     const sh = ss.getSheetByName(f[0]);
@@ -1260,6 +1264,33 @@ function addUnitsColumn_(ss, catalogue) {
   lst.setColumnWidth(LIST_UNITS_COL, 90);
   return true;
 }
+/* v1.32: Listing I-K, filled by formulas for every game: total stock moves (refills +, returns −), total sold (net of returns,
+   voided sales left out) and live stock (opening + moves − sold). lst is the sheet as it is; columns found by header. */
+function liveFormulas_(lst) {
+  const L = function (h, def) { return colLetter_(rawColOf_(lst, h) || def); };
+  const N = L('Product', LIST_NAME_COL), O = L('Opening Qty', LIST_NAME_COL + 1);
+  const mc = rawColOf_(lst, 'Stock Moves (auto)') || LIVE_COL;
+  const M = colLetter_(mc), S = colLetter_(mc + 1);
+  lst.getRange(1, mc).setFormula('={"Stock Moves (auto)";ARRAYFORMULA(IF(' + N + '2:' + N + '="","",SUMIF(\'Stock Moves\'!C2:C,' + N + '2:' + N + ',\'Stock Moves\'!D2:D)))}');
+  lst.getRange(1, mc + 1).setFormula('={"Sold (auto)";ARRAYFORMULA(IF(' + N + '2:' + N + '="","",SUMIF(Sales!G2:G&"|"&Sales!U2:U,' + N + '2:' + N + '&"|",Sales!I2:I)))}');
+  lst.getRange(1, mc + 2).setFormula('={"Live Stock (auto)";ARRAYFORMULA(IF(' + N + '2:' + N + '="","",' + O + '2:' + O + '+' + M + '2:' + M + '-' + S + '2:' + S + '))}');
+  lst.getRange(2, mc, MAX_ROWS, 3).setDataValidation(null).setNumberFormat('#,##0').setFontColor('#6b6b6b').setFontStyle('italic');
+  lst.getRange(1, mc, 1, 3).setBackground('#a4c2f4').setFontWeight('bold');
+  lst.getRange(2, mc, MAX_ROWS, 3).setBackground('#c9daf8');
+  lst.setColumnWidth(mc, 130); lst.setColumnWidth(mc + 1, 100); lst.setColumnWidth(mc + 2, 120);
+}
+/* v1.32, at setup: an event made before gets the three columns after Demo Qty (everything after them moves 3 to the right) */
+function addLiveColumns_(ss) {
+  const lst = rawOf_(ss.getSheetByName('Listing'));
+  if (!lst) return false;
+  if (rawColOf_(lst, 'Live Stock (auto)')) { liveFormulas_(lst); return false; }
+  const d = rawColOf_(lst, 'Demo Qty');
+  if (!d) return false;
+  lst.insertColumnsAfter(d, 3);
+  liveFormulas_(lst);
+  return true;
+}
+
 /* Units/Box (automatic) has no dropdown; Product has the catalogue dropdown */
 function rawColOf_(sh, header, row) {
   const w = sh.getLastColumn();
@@ -1328,6 +1359,7 @@ function buildInventoryTabs_(ss, catalogue) {
   const NM = colLetter_(LIST_NAME_COL);
   lst.getRange(1, ALL_NAMES_COL).setFormula('={"All Products (auto)";IFERROR(FILTER({' + NM + '2:' + NM + ';' + CL + '2:' + CL + '},{' + NM + '2:' + NM + ';' + CL + '2:' + CL + '}<>""),"")}');
   lst.hideColumns(ALL_NAMES_COL);
+  liveFormulas_(rawOf_(lst));
 
   // Stock Moves: dropdown of this event's products (listing + consignment)
   const moves = ss.getSheetByName('Stock Moves');
@@ -4406,7 +4438,8 @@ function protectWarn_(range, why) {
   range.protect().setDescription(PROTECT_TAG + why).setWarningOnly(true);
 }
 function protectHead_(range, why) {
-  lockProtection_(range.protect().setDescription(HEAD_TAG + (why || 'Column headers used by the app')));
+  // v1.32: a warning for everyone (editors included), so people can resize, filter and sort; the app finds columns by header
+  range.protect().setDescription(HEAD_TAG + (why || 'Column headers used by the app')).setWarningOnly(true);
 }
 /* columns of a table: up to its last header in row `row` */
 function tableWidth_(sh, row) {
@@ -4438,7 +4471,7 @@ function protectEvent_(ss) {
   ss.getSheets().forEach(function (sh) {
     const n = sh.getName();
     if (n === 'Info' || n === 'Break-even' || n === 'P&L') { // whole page written by the portal / the app
-      const w = Math.max(1, sh.getLastColumn());
+      const w = n === 'Break-even' ? 3 : Math.max(1, sh.getLastColumn()); // Break-even D: "Your quantity" (protected by beSheetFormulas_)
       protectWarn_(sh.getRange(1, 1, MAX_ROWS, w), n === 'P&L' ? 'Written by the app: refreshed at each day close' : 'Written by the portal: change it in the portal');
       return;
     }
@@ -4491,7 +4524,7 @@ function lockProtection_(p) {
 function relockSheet_(ss) {
   ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) {
     const d = String(p.getDescription());
-    if (d.indexOf(HEAD_TAG) === 0) lockProtection_(p);
+    if (d.indexOf(HEAD_TAG) === 0) p.setWarningOnly(true);
     else if (d.indexOf(PROTECT_TAG) === 0) p.setWarningOnly(true);
   });
 }
@@ -4644,7 +4677,11 @@ function writeEventDocs_(ev, only) {
   const ss = openSS_(ev.sheetId);
   if (!only) { const st = ss.getSheetByName('Settings'); if (st) st.getRange(1, STAFF_COL + 4).setNote(ACTIVE_NOTE_STAFF); }
   if (only !== 'breakeven') writeDocTab_(ss, 'Info', 0, infoRows_(ev));
-  if (only !== 'info') writeDocTab_(ss, 'Break-even', 1, breakevenRows_(ev));
+  if (only !== 'info') {
+    const keep = beSheetQty_(ss);
+    writeDocTab_(ss, 'Break-even', 1, breakevenRows_(ev));
+    try { beSheetFormulas_(ss, ev, keep); } catch (e) { Logger.log('Break-even formulas: ' + e); }
+  }
 }
 
 function writeDocTab_(ss, name, index, rows) {
@@ -4703,6 +4740,53 @@ function infoRows_(ev) {
   if (i.focusGames && i.focusGames.length) { rows.push([], ['#Focus games']); i.focusGames.forEach(function (g) { rows.push([g]); }); }
   if (i.notes) rows.push([], ['#Notes'], [i.notes]);
   return rows;
+}
+
+/* v1.32: the "Your quantity" column of the Break-even tab: type a number of games (yellow cell), the rows under it are formulas
+   using the simulation's numbers (kept on the right, in hidden columns G-H). The typed number survives each rewrite. */
+const BE_PARAMS = [['days', 'Days open'], ['price', 'Average game price'], ['cogsPct', 'COGS %'], ['rentPct', 'Rent %'], ['otherPct', 'Other %'],
+  ['comm', 'Commission per game (average)'], ['staffCost', 'Staff hours cost'], ['rentFixed', 'Fixed rent'], ['otherFixed', 'Other fixed']];
+function beSheetQty_(ss) {
+  const sh = ss.getSheetByName('Break-even');
+  if (!sh || sh.getLastRow() < 2) return '';
+  const v = sh.getRange(1, 1, sh.getLastRow(), 4).getValues();
+  for (let i = 0; i < v.length; i++) if (String(v[i][0]) === 'Games, whole event') return Number(v[i][3]) > 0 ? Number(v[i][3]) : '';
+  return '';
+}
+function beSheetFormulas_(ss, ev, keep) {
+  const b = ev.breakeven, prm = b && b.params;
+  const sh = rawOf_(ss.getSheetByName('Break-even'));
+  if (!sh || !prm) return;
+  const v = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(function (r) { return String(r[0]); });
+  const at = function (label) { return v.indexOf(label) + 1; };
+  const q = at('Games, whole event');
+  if (!q) return;
+  // the numbers the formulas use: G = label, H = value
+  sh.getRange(1, 7, BE_PARAMS.length + 1, 2).setValues([['Used by "Your quantity"', '']].concat(BE_PARAMS.map(function (x) { return [x[1], Number(prm[x[0]]) || 0]; })));
+  const P = {};
+  BE_PARAMS.forEach(function (x, i) { P[x[0]] = '$H$' + (i + 2); });
+  const Q = '$D$' + q, S = 'D' + at('Sales');
+  const f = {
+    'Games per day': '=IF(' + Q + '="","",ROUND(' + Q + '/' + P.days + ',1))',
+    'Sales': '=IF(' + Q + '="","",' + Q + '*' + P.price + ')',
+    'COGS': '=IF(' + Q + '="","",' + S + '*' + P.cogsPct + '/100)',
+    'Staff (hours + commissions)': '=IF(' + Q + '="","",' + P.staffCost + '+' + Q + '*' + P.comm + ')',
+    'Rent': '=IF(' + Q + '="","",' + P.rentFixed + '+' + S + '*' + P.rentPct + '/100)',
+    'Other expenses': '=IF(' + Q + '="","",' + P.otherFixed + '+' + S + '*' + P.otherPct + '/100)'
+  };
+  Object.keys(f).forEach(function (k) { const r = at(k); if (r) sh.getRange(r, 4).setNumberFormat(k === 'Games per day' ? '#,##0.0' : '$#,##0').setFormula(f[k]); });
+  const tr = at('Total expenses'), pr = at('Profit');
+  if (tr) sh.getRange(tr, 4).setNumberFormat('$#,##0').setFormula('=IF(' + Q + '="","",SUM(D' + at('COGS') + ',D' + at('Staff (hours + commissions)') + ',D' + at('Rent') + ',D' + at('Other expenses') + '))');
+  if (pr) sh.getRange(pr, 4).setNumberFormat('$#,##0').setFormula('=IF(' + Q + '="","",' + S + '-D' + tr + ')');
+  const typed = keep !== '' && keep != null ? keep : (Number(b.myQty) > 0 ? Number(b.myQty) : '');
+  sh.getRange(q, 4).setNumberFormat('#,##0').setValue(typed).setBackground('#fff2cc').setFontWeight('bold')
+    .setNote('Type a number of games: the rows below fill in.');
+  sh.hideColumns(7, 2);
+  // the yellow cell is free to type in; the rest of the tab warns
+  sh.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) { p.remove(); });
+  protectWarn_(sh.getRange(1, 1, MAX_ROWS, 3), 'Written by the portal: change it in the portal');
+  if (q > 1) protectWarn_(sh.getRange(1, 4, q - 1, 1), 'Written by the portal: change it in the portal');
+  protectWarn_(sh.getRange(q + 1, 4, MAX_ROWS - q, 1), 'Formulas of "Your quantity": type the games in the yellow cell');
 }
 
 function breakevenRows_(ev) {

@@ -2773,7 +2773,7 @@
   /* a number field that already has a value: tapping it selects the whole value */
   document.addEventListener('focusin', function (e) {
     var t = e.target;
-    if (!t || t.tagName !== 'INPUT' || !/^(numeric|decimal)$/.test(t.getAttribute('inputmode') || '') || !t.value) return;
+    if (!t || t.tagName !== 'INPUT' || !/^(numeric|decimal)$/.test(t.getAttribute('inputmode') || '') || !t.value || t.hasAttribute('data-keepcaret')) return;
     setTimeout(function () { try { t.select(); } catch (x) { /* some inputs refuse */ } }, 0);
   });
 
