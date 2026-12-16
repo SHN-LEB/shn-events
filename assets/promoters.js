@@ -663,7 +663,7 @@
     var h = function (v) { return Number(v).toFixed(2); };
     var cls = print ? 'slip' : 'tbl ps-tbl';
     return '<table class="' + cls + '"><thead><tr><th>Day</th><th>Time in</th><th>Time out</th><th class="num">Hours</th><th class="num">Hours amount</th>' +
-      '<th class="num">Commission</th><th class="num">Commission amount</th><th class="num">Total</th></tr></thead><tbody>' +
+      '<th class="num">Units sold</th><th class="num">Commission amount</th><th class="num">Total</th></tr></thead><tbody>' +
       (ps.rows.length ? ps.rows.map(function (d) {
         if (d.section) return '<tr class="ps-sec"><td colspan="8"><b>' + S.esc(d.section) + '</b>' + (d.note ? ' <span class="' + (print ? '' : 'small muted') + '">· ' + S.esc(d.note) + '</span>' : '') + '</td></tr>';
         return '<tr><td>' + S.esc(fmtDate(d.date)) + '</td><td>' + S.esc(d.timeIn || '–') + '</td><td>' + (d.timeOut ? S.esc(d.timeOut) + (d.auto ? ' <span class="' + (print ? '' : 'neg small') + '">auto, please check</span>' : '') : (d.open ? '<span class="' + (print ? '' : 'neg') + '">Not clocked out</span>' : '–')) + '</td>' +
@@ -725,7 +725,7 @@
     return logoP.then(function (logo) {
       var W = 1240, pad = 50, rowH = 58;
       var F = '-apple-system, Segoe UI, Roboto, Arial, sans-serif';
-      var cols = [['Day', 170, 'l'], ['In', 85, 'l'], ['Out', 115, 'l'], ['Hours', 95, 'r'], ['Hours amount', 160, 'r'], ['Commission', 140, 'r'], ['Commission amount', 220, 'r'], ['Total', 155, 'r']];
+      var cols = [['Day', 170, 'l'], ['In', 85, 'l'], ['Out', 115, 'l'], ['Hours', 95, 'r'], ['Hours amount', 160, 'r'], ['Units sold', 140, 'r'], ['Commission amount', 220, 'r'], ['Total', 155, 'r']];
       var H = 330 + (ps.rows.length + 2) * rowH + 130;
       var c = document.createElement('canvas'); c.width = W; c.height = H;
       var x = c.getContext('2d');
