@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.34.0';
+const APP_VERSION = '1.35.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -116,7 +116,7 @@ const EVENT_TABS = [
     'All Products (auto)']],
   ['Stock Moves', ['Date', 'Ref Code', 'Product', 'Qty (+refill / -return)', 'Note']],
   ['Sales', ['Sale ID', 'Line', 'Date', 'Time', 'Seller', 'Ref Code', 'Product', 'Category', 'Qty', 'Unit Price (USD)', 'Discount %', 'Line Total (USD)', 'Payment Method', 'Online (USD)', 'Received USD', 'Received LBP', 'Change USD', 'Change LBP', 'Rounding (USD)', 'VAT (USD)', 'Void', 'Void Reason', 'Logged At', 'Note', 'Return Of', 'Game Family']],
-  ['Shifts', ['Date', 'Employee', 'Clock In', 'Clock Out', 'Hours', 'Note']],
+  ['Shifts', ['Date', 'Employee', 'Clock In', 'Clock Out', 'Hours', 'Note', 'Hours Amount (USD)']],
   ['Cash', ['Entry ID', 'Date Time', 'Kind', 'USD', 'LBP', 'Counted / Handed By', 'Handed To', 'Note', 'Expected USD', 'Expected LBP', 'Diff USD', 'Diff LBP', 'Purpose', 'Day', 'Banknotes']],
   ['Counts', ['Count ID', 'Counted At', 'Ref Code', 'Product', 'Expected Sellable', 'Counted Sellable', 'Diff Sellable', 'Expected Demo', 'Counted Demo', 'Diff Demo', 'Counted By', 'Purpose', 'Day',
     'First Count Sellable', 'First Count Demo', 'Checks Before Saving', 'Note']],
@@ -186,6 +186,7 @@ function setup() {
     if (timeUp()) { left++; return; }
     try { const ess = openSS_(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); }
       try { upgradeSales_(ess, setupCatalogue_()); } catch (e) { Logger.log('Sales Game Family / dates, ' + ev.name + ': ' + e); }
+      try { liveAll_(ess); } catch (e) { Logger.log('Live formulas, ' + ev.name + ': ' + e); }
       try { addLiveColumns_(ess); } catch (e) { Logger.log('Live stock columns, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
     markDone(ev.sheetId); done++;
@@ -285,6 +286,172 @@ function sheetOrder_(headers) {
     if (i > j + 1 && j >= 0 && out.indexOf('Sale ID') === 0) { out.splice(i, 1); out.splice(j + 1, 0, h); }
   });
   return out;
+}
+
+
+/* ------------------------------------------------------------------ v1.35 live formulas in the event sheets
+   Worked-out numbers are formulas, so a fix by hand (a clock-out time, a count) shows at once. Written row by row by the app
+   (and for every row at setup); the hourly check adds them to rows typed by hand. Snapshots stay values on purpose:
+   expected stock / cash at the moment of a count, the price a sale was charged, commissions (see the P&L tab). */
+function colsOf_(sh) {
+  const raw = rawOf_(sh);
+  const w = raw ? raw.getLastColumn() : 0;
+  const h = w ? raw.getRange(1, 1, 1, w).getValues()[0].map(function (x) { return normKey_(headText_(x)); }) : [];
+  return function (header, def) { const i = h.indexOf(normKey_(header)); return i >= 0 ? i + 1 : (def || 0); };
+}
+function lettersOf_(sh) {
+  const c = colsOf_(sh);
+  return function (header, def) { return colLetter_(c(header, def)); };
+}
+/* 'Tab'!$X$2:$X */
+function colRange_(tab, letter) { return "'" + tab + "'!$" + letter + '$2:$' + letter; }
+function rowsOf_(sh, from, to) {
+  const last = rawOf_(sh).getLastRow();
+  from = Math.max(2, from || 2); to = Math.min(to || last, last);
+  return to >= from ? { from: from, n: to - from + 1 } : null;
+}
+function putFormulas_(sh, col, r, fmt, f) {
+  if (!col || !r) return;
+  const list = [];
+  for (let i = 0; i < r.n; i++) list.push([f(r.from + i)]);
+  const rg = rawOf_(sh).getRange(r.from, col, r.n, 1);
+  if (fmt) rg.setNumberFormat(fmt);
+  rg.setFormulas(list);
+}
+function isEventShifts_(sh) { const c = colsOf_(sh); return !!(c('Employee') && c('Clock In') && !c('Shift ID')); }
+
+/* Shifts: Hours = Clock out − Clock in (times typed alone count on the row's date; past midnight counts as the next day);
+   Hours Amount = hours × the person's hourly rate (Settings) */
+function shiftsLive_(ss, from, to) {
+  const sh = ss.getSheetByName('Shifts');
+  if (!sh || !isEventShifts_(sh)) return;
+  const c = colsOf_(sh), L = lettersOf_(sh);
+  if (!c('Hours Amount (USD)')) return;
+  const set = lettersOf_(ss.getSheetByName('Settings')), setc = colsOf_(ss.getSheetByName('Settings'));
+  const rateAt = setc('Hourly Rate (USD)', 6) - setc('Staff Name', 5) + 1;
+  const A = L('Date', 1), B = L('Employee', 2), CI = L('Clock In', 3), CO = L('Clock Out', 4), H = L('Hours', 5);
+  const SN = set('Staff Name', 5), SR = set('Hourly Rate (USD)', 6);
+  const r = rowsOf_(sh, from, to);
+  putFormulas_(sh, c('Hours'), r, '0.00', function (n) {
+    return '=IF(OR(' + B + n + '="",' + CI + n + '="",' + CO + n + '=""),"",LET(dt,IFERROR(VALUE(' + A + n + '),0),i,IFERROR(VALUE(' + CI + n + '),0),o,IFERROR(VALUE(' + CO + n + '),0),' +
+      'd,(o+IF(o<1,dt,0))-(i+IF(i<1,dt,0)),ROUND(IF(d<0,d+1,d)*24,2)))';
+  });
+  putFormulas_(sh, c('Hours Amount (USD)'), r, '$#,##0.00', function (n) {
+    return '=IF(' + H + n + '="","",ROUND(' + H + n + '*IFERROR(VLOOKUP(TRIM(' + B + n + "),'Settings'!$" + SN + ':$' + SR + ',' + rateAt + ',FALSE),0),2))';
+  });
+}
+/* rows typed by hand get their formulas at the hourly check */
+function shiftsFillMissing_(ss) {
+  const sh = ss.getSheetByName('Shifts');
+  if (!sh || !isEventShifts_(sh)) return;
+  const c = colsOf_(sh), raw = rawOf_(sh), last = raw.getLastRow();
+  if (last < 2 || !c('Hours') || !c('Hours Amount (USD)')) return;
+  const f = raw.getRange(2, c('Hours'), last - 1, 1).getFormulas(), b = raw.getRange(2, c('Employee'), last - 1, 1).getValues();
+  let first = 0;
+  for (let i = 0; i < f.length; i++) if (String(b[i][0]).trim() && !String(f[i][0])) { first = i + 2; break; }
+  if (first) shiftsLive_(ss, first, last);
+}
+/* Counts: Diff = Counted − Expected */
+function countsLive_(ss, from, to) {
+  const sh = ss.getSheetByName('Counts');
+  if (!sh) return;
+  const c = colsOf_(sh), L = lettersOf_(sh), r = rowsOf_(sh, from, to);
+  const ES = L('Expected Sellable', 5), CS = L('Counted Sellable', 6), ED = L('Expected Demo', 8), CD = L('Counted Demo', 9);
+  putFormulas_(sh, c('Diff Sellable'), r, '#,##0;-#,##0;0', function (n) { return '=IF(OR(' + CS + n + '="",' + ES + n + '=""),"",' + CS + n + '-' + ES + n + ')'; });
+  putFormulas_(sh, c('Diff Demo'), r, '#,##0;-#,##0;0', function (n) { return '=IF(OR(' + CD + n + '="",' + ED + n + '=""),"",' + CD + n + '-' + ED + n + ')'; });
+}
+/* Cash counts: Diff = Counted − Expected */
+function cashLive_(ss, from, to) {
+  const sh = ss.getSheetByName('Cash');
+  if (!sh) return;
+  const c = colsOf_(sh), L = lettersOf_(sh), r = rowsOf_(sh, from, to);
+  const U = L('USD', 4), LB = L('LBP', 5), EU = L('Expected USD', 9), EL = L('Expected LBP', 10);
+  putFormulas_(sh, c('Diff USD'), r, '$#,##0.00;-$#,##0.00', function (n) { return '=IF(' + EU + n + '="","",ROUND(' + U + n + '-' + EU + n + ',2))'; });
+  putFormulas_(sh, c('Diff LBP'), r, '#,##0;-#,##0', function (n) { return '=IF(' + EL + n + '="","",' + LB + n + '-' + EL + n + ')'; });
+}
+/* Expenses: Total USD = USD + LBP ÷ exchange rate (Settings); transport: USD = km × tank price ÷ km per tank */
+function expensesLive_(ss, from, to) {
+  const sh = ss.getSheetByName('Expenses');
+  if (!sh) return;
+  const c = colsOf_(sh), L = lettersOf_(sh), r = rowsOf_(sh, from, to);
+  if (!r) return;
+  const U = L('Amount USD', 5), LB = L('Amount LBP', 6), TK = L('Fuel Tank USD (20 L)', 9), KT = L('Km per Tank', 10), KM = L('Km Driven', 11);
+  putFormulas_(sh, c('Total USD'), r, '$#,##0.00', function (n) {
+    return '=IF(AND(' + U + n + '="",' + LB + n + '=""),"",ROUND(N(' + U + n + ')+IFERROR(N(' + LB + n + ")/VLOOKUP(\"Exchange Rate (LBP per USD)\",'Settings'!$A:$B,2,FALSE),0),2))";
+  });
+  // transport rows only
+  const raw = rawOf_(sh), tc = c('Fuel Tank USD (20 L)'), uc = c('Amount USD');
+  if (!tc || !uc) return;
+  const t = raw.getRange(r.from, tc, r.n, 1).getValues();
+  t.forEach(function (x, i) {
+    if (Number(x[0]) > 0) { const n = r.from + i; raw.getRange(n, uc).setNumberFormat('$#,##0.00').setFormula('=IFERROR(ROUND(' + KM + n + '*' + TK + n + '/' + KT + n + ',2),"")'); }
+  });
+}
+/* Days: count differences looked up live from Cash / Counts, sales of the day from Sales, demos from Demos */
+function daysLive_(ss, from, to) {
+  const sh = ss.getSheetByName('Days');
+  if (!sh) return;
+  const c = colsOf_(sh), L = lettersOf_(sh), r = rowsOf_(sh, from, to);
+  if (!r) return;
+  const cash = ss.getSheetByName('Cash'), counts = ss.getSheetByName('Counts'), sales = ss.getSheetByName('Sales'), demos = ss.getSheetByName('Demos');
+  const D = L('Day', 1), OA = L('Opened At', 3), CA = L('Closed At', 5);
+  const money = '$#,##0.00;-$#,##0.00', lbp = '#,##0;-#,##0', units = '#,##0;-#,##0;0';
+  if (cash) {
+    const CL = lettersOf_(cash), K = colRange_('Cash', CL('Kind', 3)), N = colRange_('Cash', CL('Day', 14)), P = colRange_('Cash', CL('Purpose', 13));
+    const cashF = function (purpose, col) {
+      return function (n) { return '=IFERROR(ARRAYFORMULA(LOOKUP(2,1/((' + K + '="Count")*(' + N + '&""=$' + D + n + '&"")*(' + P + '="' + purpose + '")),' + colRange_('Cash', CL(col)) + ')),"")'; };
+    };
+    putFormulas_(sh, c('Opening Cash Diff USD'), r, money, cashF('Opening', 'Diff USD'));
+    putFormulas_(sh, c('Opening Cash Diff LBP'), r, lbp, cashF('Opening', 'Diff LBP'));
+    putFormulas_(sh, c('Closing Cash Diff USD'), r, money, cashF('Closing', 'Diff USD'));
+    putFormulas_(sh, c('Closing Cash Diff LBP'), r, lbp, cashF('Closing', 'Diff LBP'));
+  }
+  if (counts) {
+    const QL = lettersOf_(counts), ID = colRange_('Counts', QL('Count ID', 1)), N = colRange_('Counts', QL('Day', 13)), P = colRange_('Counts', QL('Purpose', 12));
+    const DS = colRange_('Counts', QL('Diff Sellable', 7)), DD = colRange_('Counts', QL('Diff Demo', 10));
+    const lastId = function (purpose, n) { return 'LOOKUP(2,1/((' + N + '&""=$' + D + n + '&"")*(' + P + '="' + purpose + '")),' + ID + ')'; };
+    putFormulas_(sh, c('Opening Stock Diff (units)'), r, units, function (n) { return '=IFERROR(ARRAYFORMULA(SUMIFS(' + DS + ',' + ID + ',' + lastId('Opening', n) + ')),"")'; });
+    putFormulas_(sh, c('Closing Stock Diff (units)'), r, units, function (n) { return '=IFERROR(ARRAYFORMULA(SUMIFS(' + DS + ',' + ID + ',' + lastId('Closing', n) + ')),"")'; });
+    putFormulas_(sh, c('Demo Units Missing (closing)'), r, units, function (n) {
+      return '=IFERROR(ARRAYFORMULA(LET(id,' + lastId('Closing', n) + ',SUMPRODUCT((' + ID + '=id)*(IFERROR(' + DD + '*1,0)<0)*-IFERROR(' + DD + '*1,0)))),"")';
+    });
+  }
+  // the day's change: closing difference − the opening one (or the previous day's closing)
+  const vari = function (o, cl, round) {
+    return function (n) {
+      const start = n > 2 ? 'IF($' + o + n + '<>"",$' + o + n + ',$' + cl + (n - 1) + ')' : '$' + o + n;
+      return '=IFERROR(IF(OR($' + cl + n + '="",' + start + '=""),"",' + (round ? 'ROUND(' : '') + '$' + cl + n + '-' + start + (round ? ',2)' : '') + '),"")';
+    };
+  };
+  putFormulas_(sh, c('Cash Variance During Day USD'), r, money, vari(L('Opening Cash Diff USD', 7), L('Closing Cash Diff USD', 10), true));
+  putFormulas_(sh, c('Cash Variance During Day LBP'), r, lbp, vari(L('Opening Cash Diff LBP', 8), L('Closing Cash Diff LBP', 11), false));
+  putFormulas_(sh, c('Stock Variance During Day (units)'), r, units, vari(L('Opening Stock Diff (units)', 9), L('Closing Stock Diff (units)', 12), false));
+  if (sales) {
+    const SL = lettersOf_(sales);
+    const R = function (h, d) { return colRange_('Sales', SL(h, d)); };
+    const k = function (n) {
+      return 'LET(st,IFERROR(VALUE(' + R('Date', 3) + ')+VALUE(' + R('Time', 4) + '),-1),a,VALUE($' + OA + n + ')-1/86400,b,IF($' + CA + n + '="",99999,VALUE($' + CA + n + ')+1/86400),' +
+        'k,(' + R('Void', 21) + '="")*(st>=a)*(st<=b),';
+    };
+    putFormulas_(sh, c('Sales (USD)'), r, money, function (n) { return '=IF($' + OA + n + '="","",IFERROR(ARRAYFORMULA(' + k(n) + 'ROUND(SUMPRODUCT(k*IFERROR(' + R('Line Total (USD)', 12) + '*1,0)),2))),""))'; });
+    putFormulas_(sh, c('Online (USD)'), r, money, function (n) { return '=IF($' + OA + n + '="","",IFERROR(ARRAYFORMULA(' + k(n) + 'ROUND(SUMPRODUCT(k*(' + R('Line', 2) + '&""="1")*IFERROR(' + R('Online (USD)', 14) + '*1,0)),2))),""))'; });
+    putFormulas_(sh, c('Units Sold'), r, units, function (n) { return '=IF($' + OA + n + '="","",IFERROR(ARRAYFORMULA(' + k(n) + 'SUMPRODUCT(k*IFERROR(' + R('Qty', 9) + '*1,0)))),""))'; });
+  }
+  if (demos) {
+    const DL = lettersOf_(demos), DY = colRange_('Demos', DL('Day', 3)), RF = colRange_('Demos', DL('Ref Code', 4)), PL = colRange_('Demos', DL('Plays', 6));
+    putFormulas_(sh, c('Demo Plays'), r, units, function (n) { return '=IFERROR(ARRAYFORMULA(SUMPRODUCT((' + DY + '&""=$' + D + n + '&"")*(' + RF + '<>"")*IFERROR(' + PL + '*1,0))),"")'; });
+    putFormulas_(sh, c('Customers Activated'), r, units, function (n) { return '=IFERROR(ARRAYFORMULA(SUMPRODUCT((' + DY + '&""=$' + D + n + '&"")*(' + RF + '="")*IFERROR(' + PL + '*1,0))),"")'; });
+  }
+}
+/* setup: every row of every tab above, and the new Hours Amount column for older events */
+function liveAll_(ss) {
+  const sh = ss.getSheetByName('Shifts');
+  if (sh && isEventShifts_(sh) && !colsOf_(sh)('Hours Amount (USD)')) {
+    const raw = rawOf_(sh), w = raw.getLastColumn();
+    raw.getRange(1, w + 1).setValue('Hours Amount (USD)').setFontWeight('bold').setBackground('#eef1f6');
+    raw.setColumnWidth(w + 1, 140);
+  }
+  shiftsLive_(ss); countsLive_(ss); cashLive_(ss); expensesLive_(ss); daysLive_(ss);
 }
 
 /* ------------------------------------------------------------------ v1.22 thousands commas */
@@ -2225,6 +2392,7 @@ function recordCount_(id, c) {
       const start = sh.getLastRow() + 1;
       sh.getRange(start, 1, rows.length, 4).setNumberFormat('@');
       sh.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
+      countsLive_(ss, start, start + rows.length - 1);
     }
     const off = result.filter(function (x) { return (x.diffSellable || 0) !== 0 || (x.diffDemo || 0) !== 0; }).length;
     if (purpose === 'Opening' && state.open) refreshOpeningOnDay_(ss);
@@ -2280,6 +2448,8 @@ function recordCash_(id, c) {
     if (!alreadyIn_(sh, eid)) {
       sh.appendRow([eid, stamp, 'Count', usd, lbp, by, '', String(c.note || '').slice(0, 200), exp.usd, exp.lbp, diffUsd, diffLbp, purpose, state.tag,
         JSON.stringify(c.banknotes || {}).slice(0, 500)]);
+      const cr = rawOf_(sh).getLastRow();
+      cashLive_(ss, cr, cr);
     } else {
       const row = sh.getDataRange().getValues().filter(function (r) { return String(r[0]) === eid; })[0];
       return { id: eid, kind: 'count', diffUsd: Number(row[10]), diffLbp: Number(row[11]), purpose: String(row[12]) };
@@ -2372,6 +2542,7 @@ function openDay_(ss, state, stamp, by) {
   sh.getRange(r, 20).setNumberFormat('@');
   sh.getRange(r, 1, 1, 20).setValues([[String(state.next), stamp.slice(0, 10), stamp, String(by || '').slice(0, 80), '', '',
     oc ? oc[10] : '', oc ? oc[11] : '', os ? os.net : '', '', '', '', '', '', '', '', '', '', '', 'Open']]);
+  daysLive_(ss, r, r);
 }
 function closeDay_(id, ss, state, stamp, by, notes, skipped) {
   const sh = needTab_(ss, 'Days');
@@ -2408,6 +2579,7 @@ function closeDay_(id, ss, state, stamp, by, notes, skipped) {
     cs ? cs.demoMissing : '', round2_(sales), round2_(online), units, 'Closed',
     [before, notes].filter(Boolean).join(' | '), demo.plays, demo.customers]]);
   sh.getRange(rowIdx, 24).setValue((skipped || []).join(', '));
+  daysLive_(ss, rowIdx, rowIdx);
   try { pnl_(id, true); } catch (e) { console.error(e); } // refresh the P&L and Sales Tracker tabs
 }
 
@@ -3070,6 +3242,7 @@ function addExpense_(id, e, editId) {
   }
   sh.getRange(r, 1, 1, 2).setNumberFormat('@');
   sh.getRange(r, 1, 1, 11).setValues([[xid, date, type, desc, usd, lbp, round2_(usd + (fx ? lbp / fx : 0)), nowStamp_()].concat(tr)]);
+  expensesLive_(ss, r, r);
   return { id: xid, date: date, type: type, usd: usd, lbp: lbp };
 }
 
@@ -3170,7 +3343,8 @@ function pnl_(id, writeSheet, day) {
   const out = {
     cogsPct: cogsPct, fxRate: fx,
     lines: { sales: total, shnSales: round2_(shn), externalSales: round2_(ext), vatIncluded: round2_(vat), returns: round2_(returns),
-      cogs: cogs, partnersOwed: partnersOwed, gross: gross, staffCost: staffCost, expenses: expTotal, expensesByType: byType,
+      cogs: cogs, partnersOwed: partnersOwed, gross: gross, staffCost: staffCost,
+      staffCommission: round2_(report.pay.reduce(function (a, x) { return a + (x.commission || 0); }, 0)), expenses: expTotal, expensesByType: byType,
       net: net, netPct: total ? round2_(net / total * 100) : 0 },
     partners: Object.keys(byPartner).map(function (k) { return byPartner[k]; }),
     expenses: expenses.reverse(),
@@ -3214,26 +3388,74 @@ function pnl_(id, writeSheet, day) {
 
 function writeReportTabs_(ss, ev, p, sales, items) {
   const L = p.lines;
-  const rows = [
-    ['Sales (VAT included)', L.sales], ['  of which SHN products', L.shnSales], ['  of which external products', L.externalSales],
-    ['  returns refunded (already deducted)', L.returns], ['  VAT included in sales (reporting only)', L.vatIncluded], ['', ''],
-    ['COGS (' + p.cogsPct + '% of SHN product sales)', -L.cogs], ['Owed to external product partners', -L.partnersOwed], ['Gross margin', L.gross], ['', ''],
-    ['Staff pay (hours + commission)', -L.staffCost]
-  ];
-  Object.keys(L.expensesByType).sort().forEach(function (k) { rows.push(['Expenses: ' + k, -L.expensesByType[k]]); });
-  rows.push(['', ''], ['Net profit', L.net], ['Net profit %', L.netPct / 100], ['', '']);
-  if (p.partners.length) {
-    rows.push(['External products settlement', '']);
-    p.partners.forEach(function (x) { rows.push(['  ' + x.partner + ': ' + x.units + ' units, sales $' + x.sales, x.owed]); });
-  }
-  rows.push(['', ''], ['Updated', nowStamp_()]);
   const sh = ss.getSheetByName('P&L');
   if (sh) {
-    sh.getRange(2, 1, Math.max(sh.getLastRow(), rows.length + 1), 2).clearContent();
-    sh.getRange(2, 1, rows.length, 2).setValues(rows);
-    sh.getRange(2, 2, rows.length, 1).setNumberFormat('$#,##0.00;-$#,##0.00');
-    const pctRow = rows.findIndex(function (r) { return r[0] === 'Net profit %'; });
-    if (pctRow >= 0) sh.getRange(pctRow + 2, 2).setNumberFormat('0.0%');
+    // v1.35: live formulas over Sales, Expenses and Shifts; only the labels (expense types, partners) and the commissions
+    // are refreshed by the app (at each day close and Refresh in the portal)
+    const S = lettersOf_(ss.getSheetByName('Sales'));
+    const SR = function (h, d) { return colRange_('Sales', S(h, d)); };
+    const TOT = SR('Line Total (USD)', 12), VOID = SR('Void', 21), REF = SR('Ref Code', 6), QTY = SR('Qty', 9), VAT = SR('VAT (USD)', 20);
+    const lst = ss.getSheetByName('Listing');
+    const lc = lst ? colsOf_(lst) : null;
+    const ext = lc && lc('External Product') ? lc('External Product') + 1 : 0; // the external products' Ref Code
+    const XR = ext ? colRange_('Listing', colLetter_(ext)) : '';
+    const XT = ext ? "'Listing'!$" + colLetter_(ext) + '$2:$' + colLetter_(ext + 7) : '';
+    const exS = ss.getSheetByName('Expenses') ? lettersOf_(ss.getSheetByName('Expenses')) : null;
+    const shS = ss.getSheetByName('Shifts') && isEventShifts_(ss.getSheetByName('Shifts')) ? lettersOf_(ss.getSheetByName('Shifts')) : null;
+    const rows = [], at = {};
+    const add = function (key, label, f, fmt) { rows.push([label, f == null ? '' : f, fmt || '']); if (key) at[key] = rows.length + 1; };
+    const B = function (key) { return 'B' + at[key]; };
+    const isExt = ext ? '((IFERROR(MATCH(' + REF + ',' + XR + ',0),0)>0)+REGEXMATCH(' + REF + '&"","^C\\d+$")>0)' : 'REGEXMATCH(' + REF + '&"","^C\\d+$")';
+    add('sales', 'Sales (VAT included)', '=SUMIFS(' + TOT + ',' + VOID + ',"")');
+    add('shn', '  of which SHN products', '=' + 'B2-B4');
+    add('ext', '  of which external products', '=IFERROR(ARRAYFORMULA(SUMPRODUCT((' + VOID + '="")*' + isExt + '*IFERROR(' + TOT + '*1,0))),0)');
+    add('ret', '  returns refunded (already deducted)', '=-SUMIFS(' + TOT + ',' + VOID + ',"",' + TOT + ',"<0")');
+    add('vat', '  VAT included in sales (reporting only)', '=SUMIFS(' + VAT + ',' + VOID + ',"")');
+    add('', '', '');
+    add('cogs', 'COGS (' + p.cogsPct + '% of SHN product sales)', '=-ROUND(' + 'B3' + "*IFERROR(VLOOKUP(\"COGS %\",'Settings'!$A:$B,2,FALSE),0)/100,2)");
+    add('owed', 'Owed to external product partners', p.partners.length ? 'PARTNERS' : 0);
+    add('gross', 'Gross margin', '=B2+B' + at.cogs + '+B' + at.owed);
+    add('', '', '');
+    const hoursF = shS ? 'SUM(' + colRange_('Shifts', shS('Hours Amount (USD)', 7)) + ')' : '0';
+    const comm = round2_(Number(L.staffCommission) || 0);
+    add('staff', 'Staff pay (hours + commission)', '=-(' + hoursF + '+' + comm + ')');
+    add('', '  commissions in it: $' + fmtNum_(comm) + ' (updated at each day close)', '');
+    const expRows = [];
+    Object.keys(L.expensesByType).sort().forEach(function (k) {
+      const f = exS ? '=-SUMIFS(' + colRange_('Expenses', exS('Total USD', 7)) + ',' + colRange_('Expenses', exS('Type', 3)) + ',"' + String(k).replace(/"/g, '""') + '")' : -L.expensesByType[k];
+      add('', 'Expenses: ' + k, f); expRows.push(rows.length + 1);
+    });
+    add('', '', '');
+    const netParts = ['B' + at.gross, 'B' + at.staff].concat(expRows.map(function (r) { return 'B' + r; }));
+    add('net', 'Net profit', '=' + netParts.join('+'));
+    add('netPct', 'Net profit %', '=IF(B2=0,0,B' + at.net + '/B2)', '0.0%');
+    add('', '', '');
+    const partnerRows = [];
+    if (p.partners.length) {
+      rows.push(['External products settlement', 'Owed', '', 'Units', 'Sales']);
+      p.partners.forEach(function (x) {
+        const isP = '(IFERROR(VLOOKUP(' + REF + ',' + XT + ',6,FALSE),"")="' + String(x.partner).replace(/"/g, '""') + '")';
+        const type = 'IFERROR(VLOOKUP(' + REF + ',' + XT + ',7,FALSE),"")', val = 'IFERROR(VLOOKUP(' + REF + ',' + XT + ',8,FALSE)*1,0)';
+        const k = '(' + VOID + '="")*' + isP;
+        rows.push(['  ' + x.partner,
+          ext ? '=IFERROR(ARRAYFORMULA(ROUND(SUMPRODUCT(' + k + '*IF(' + type + '="Fixed",' + val + '*IFERROR(' + QTY + '*1,0),IF(' + type + '="%",IFERROR(' + TOT + '*1,0)*' + val + '/100,0))),2)),0)' : x.owed,
+          '',
+          ext ? '=IFERROR(ARRAYFORMULA(SUMPRODUCT(' + k + '*IFERROR(' + QTY + '*1,0))),0)' : x.units,
+          ext ? '=IFERROR(ARRAYFORMULA(SUMPRODUCT(' + k + '*IFERROR(' + TOT + '*1,0))),0)' : x.sales]);
+        partnerRows.push(rows.length + 1);
+      });
+    }
+    rows.push(['', ''], ['Live: the figures update as the other tabs change. Labels and commissions refreshed ' + nowStamp_(), '']);
+    rows.forEach(function (r) { if (r[1] === 'PARTNERS') r[1] = '=-(' + partnerRows.map(function (x) { return 'B' + x; }).join('+') + ')'; });
+    const w = 5;
+    const raw = rawOf_(sh);
+    raw.getRange(2, 1, Math.max(raw.getLastRow(), rows.length + 1), w).clearContent();
+    const vals = rows.map(function (r) { return [r[0], r[1], '', r[3] == null ? '' : r[3], r[4] == null ? '' : r[4]]; });
+    raw.getRange(2, 1, vals.length, w).setValues(vals);
+    raw.getRange(2, 2, vals.length, 1).setNumberFormat('$#,##0.00;-$#,##0.00');
+    raw.getRange(2, 4, vals.length, 1).setNumberFormat('#,##0');
+    raw.getRange(2, 5, vals.length, 1).setNumberFormat('$#,##0.00;-$#,##0.00');
+    rows.forEach(function (r, i) { if (r[2]) raw.getRange(i + 2, 2).setNumberFormat(r[2]); });
   }
   // Sales Tracker: one line per day and product (SHN products only), in the offline tracker's columns
   const tr = ss.getSheetByName('Sales Tracker');
@@ -3318,6 +3540,7 @@ function noAutoNote_(v) {
 function autoClockOut_(id, ev, ss, now) {
   const sh = ss.getSheetByName('Shifts');
   if (!sh) return 0;
+  try { shiftsFillMissing_(ss); } catch (e) { Logger.log('hours formulas: ' + e); }
   const rows = sh.getDataRange().getValues();
   // fixed by hand since: take the note off
   for (let i = 1; i < rows.length; i++) {
@@ -3338,6 +3561,7 @@ function autoClockOut_(id, ev, ss, now) {
     const start = Number(parseStamp_(String(r[2]).slice(0, 16)));
     const hours = round2_(Math.max(0, (cut.getTime() - start) / 3600000));
     sh.getRange(i + 1, 4, 1, 3).setValues([[stamp, hours, [String(r[5] || ''), AUTO_NOTE].filter(Boolean).join(' | ')]]);
+    shiftsLive_(ss, i + 1, i + 1);
     n++;
     if (!latest || cut > latest) latest = cut;
   });
@@ -3412,6 +3636,7 @@ function clock_(id, name, direction, clientTime, note) {
       if (openRow < 0) {
         const r = sh.getLastRow() + 1;
         sh.getRange(r, 1, 1, 6).setNumberFormat('@').setValues([[Utilities.formatDate(t, tz_(), 'yyyy-MM-dd'), name, stamp, '', '', note ? 'In: ' + note : '']]);
+        shiftsLive_(ss, r, r);
       }
       if (!day.open) openDay_(ss, day, stamp, name);
     } else if (direction === 'out') {
@@ -3422,6 +3647,7 @@ function clock_(id, name, direction, clientTime, note) {
         const hours = start ? round2_(Math.max(0, (end - start) / 3600000)) : '';
         const prev = String(rows[openRow][5] || '');
         sh.getRange(openRow + 1, 4, 1, 3).setValues([[stamp, hours, note ? [prev, 'Out: ' + note].filter(Boolean).join(' | ') : prev]]);
+        shiftsLive_(ss, openRow + 1, openRow + 1);
       }
     } else {
       throw userError_('Clock in or out?', 'invalid');
@@ -4862,7 +5088,8 @@ function infoRows_(ev) {
 /* v1.32: the "Your quantity" column of the Break-even tab: type a number of games (yellow cell), the rows under it are formulas
    using the simulation's numbers (kept on the right, in hidden columns G-H). The typed number survives each rewrite. */
 const BE_PARAMS = [['days', 'Days open'], ['price', 'Average game price'], ['cogsPct', 'COGS %'], ['rentPct', 'Rent %'], ['otherPct', 'Other %'],
-  ['comm', 'Commission per game (average)'], ['staffCost', 'Staff hours cost'], ['rentFixed', 'Fixed rent'], ['otherFixed', 'Other fixed']];
+  ['comm', 'Commission per game (average)'], ['staffCost', 'Staff hours cost'], ['rentFixed', 'Fixed rent'], ['otherFixed', 'Other fixed'],
+  ['fixed', 'Fixed costs (staff hours + rent + other)'], ['contrib', 'Margin per game after variable costs'], ['targetPct', 'Target profit %']];
 function beSheetQty_(ss) {
   const sh = ss.getSheetByName('Break-even');
   if (!sh || sh.getLastRow() < 2) return '';
@@ -4878,23 +5105,41 @@ function beSheetFormulas_(ss, ev, keep) {
   const at = function (label) { return v.indexOf(label) + 1; };
   const q = at('Games, whole event');
   if (!q) return;
-  // the numbers the formulas use: G = label, H = value
-  sh.getRange(1, 7, BE_PARAMS.length + 1, 2).setValues([['Used by "Your quantity"', '']].concat(BE_PARAMS.map(function (x) { return [x[1], Number(prm[x[0]]) || 0]; })));
+  // the numbers the formulas use: G = label, H = value (v1.35: also the break-even and target columns B and C)
+  const num = function (k) { return Number(prm[k]) || 0; };
+  const pv = {};
+  BE_PARAMS.forEach(function (x) { pv[x[0]] = num(x[0]); });
+  if (prm.fixed == null) pv.fixed = pv.staffCost + pv.rentFixed + pv.otherFixed;
+  if (prm.contrib == null) pv.contrib = pv.price * (1 - (pv.cogsPct + pv.rentPct + pv.otherPct) / 100) - pv.comm;
+  const hasTarget = prm.targetPct !== '' && prm.targetPct != null && !isNaN(Number(prm.targetPct));
+  sh.getRange(1, 7, BE_PARAMS.length + 1, 2).setValues([['Used by the formulas', '']].concat(BE_PARAMS.map(function (x) { return [x[1], x[0] === 'targetPct' && !hasTarget ? '' : pv[x[0]]]; })));
   const P = {};
   BE_PARAMS.forEach(function (x, i) { P[x[0]] = '$H$' + (i + 2); });
-  const Q = '$D$' + q, S = 'D' + at('Sales');
-  const f = {
-    'Games per day': '=IF(' + Q + '="","",ROUND(' + Q + '/' + P.days + ',1))',
-    'Sales': '=IF(' + Q + '="","",' + Q + '*' + P.price + ')',
-    'COGS': '=IF(' + Q + '="","",' + S + '*' + P.cogsPct + '/100)',
-    'Staff (hours + commissions)': '=IF(' + Q + '="","",' + P.staffCost + '+' + Q + '*' + P.comm + ')',
-    'Rent': '=IF(' + Q + '="","",' + P.rentFixed + '+' + S + '*' + P.rentPct + '/100)',
-    'Other expenses': '=IF(' + Q + '="","",' + P.otherFixed + '+' + S + '*' + P.otherPct + '/100)'
-  };
-  Object.keys(f).forEach(function (k) { const r = at(k); if (r) sh.getRange(r, 4).setNumberFormat(k === 'Games per day' ? '#,##0.0' : '$#,##0').setFormula(f[k]); });
-  const tr = at('Total expenses'), pr = at('Profit');
-  if (tr) sh.getRange(tr, 4).setNumberFormat('$#,##0').setFormula('=IF(' + Q + '="","",SUM(D' + at('COGS') + ',D' + at('Staff (hours + commissions)') + ',D' + at('Rent') + ',D' + at('Other expenses') + '))');
-  if (pr) sh.getRange(pr, 4).setNumberFormat('$#,##0').setFormula('=IF(' + Q + '="","",' + S + '-D' + tr + ')');
+  const cols = [
+    { c: 'D', q: '$D$' + q, ok: '$D$' + q + '<>""', ceil: false },
+    { c: 'B', q: '(' + P.fixed + '/' + P.contrib + ')', ok: P.contrib + '>0', ceil: true },
+    { c: 'C', q: '(' + P.fixed + '/(' + P.contrib + '-' + P.targetPct + '/100*' + P.price + '))', ok: 'AND(' + P.targetPct + '<>"",(' + P.contrib + '-' + P.targetPct + '/100*' + P.price + ')>0)', ceil: true }
+  ];
+  cols.forEach(function (o) {
+    const Q = o.q, S = o.c + at('Sales'), blank = o.c === 'D' ? '""' : '"–"';
+    const w = function (x) { return '=IF(' + o.ok + ',' + x + ',' + blank + ')'; };
+    const f = {
+      'Games per day': w(o.ceil ? 'ROUNDUP(' + Q + '/' + P.days + ',0)' : 'ROUND(' + Q + '/' + P.days + ',1)'),
+      'Sales': w(Q + '*' + P.price),
+      'COGS': w(S + '*' + P.cogsPct + '/100'),
+      'Staff (hours + commissions)': w(P.staffCost + '+' + Q + '*' + P.comm),
+      'Rent': w(P.rentFixed + '+' + S + '*' + P.rentPct + '/100'),
+      'Other expenses': w(P.otherFixed + '+' + S + '*' + P.otherPct + '/100')
+    };
+    if (o.ceil) f['Games, whole event'] = w('ROUNDUP(' + Q + ',0)');
+    Object.keys(f).forEach(function (k) {
+      const r = at(k);
+      if (r) sh.getRange(r, o.c.charCodeAt(0) - 64).setNumberFormat(k === 'Games per day' && !o.ceil ? '#,##0.0' : (k === 'Games per day' || k === 'Games, whole event') ? '#,##0' : '$#,##0').setFormula(f[k]);
+    });
+    const tr = at('Total expenses'), pr = at('Profit');
+    if (tr) sh.getRange(tr, o.c.charCodeAt(0) - 64).setNumberFormat('$#,##0').setFormula(w('SUM(' + o.c + at('COGS') + ',' + o.c + at('Staff (hours + commissions)') + ',' + o.c + at('Rent') + ',' + o.c + at('Other expenses') + ')'));
+    if (pr) sh.getRange(pr, o.c.charCodeAt(0) - 64).setNumberFormat('$#,##0').setFormula(w(S + '-' + o.c + tr));
+  });
   const typed = keep !== '' && keep != null ? keep : (Number(b.myQty) > 0 ? Number(b.myQty) : '');
   sh.getRange(q, 4).setNumberFormat('#,##0').setValue(typed).setBackground('#fff2cc').setFontWeight('bold')
     .setNote('Type a number of games: the rows below fill in.');
@@ -5041,6 +5286,7 @@ function refreshOpeningOnDay_(ss) {
   const row = sh.getLastRow();
   if (oc) sh.getRange(row, 7, 1, 2).setValues([[oc[10], oc[11]]]);
   if (os) sh.getRange(row, 9).setValue(os.net);
+  daysLive_(ss, row, row);
 }
 
 /* ------------------------------------------------------------------ manager approval from the portal (instead of the PIN)

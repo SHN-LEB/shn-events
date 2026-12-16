@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.34.0';
+  var APP_VERSION = '1.35.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -1436,7 +1436,8 @@
     var my = Number(String(b.myQty == null ? '' : b.myQty).replace(/[^0-9.]/g, ''));
     out.myQty = my > 0 ? my : null;
     out.my = out.myQty ? at(out.myQty) : null;
-    out.params = { days: days, price: price, cogsPct: n(b.cogsPct), rentPct: n(b.rentPct), otherPct: n(b.otherPct), comm: comm, staffCost: staffCost, rentFixed: n(b.rentFixed), otherFixed: otherFixed };
+    out.params = { days: days, price: price, cogsPct: n(b.cogsPct), rentPct: n(b.rentPct), otherPct: n(b.otherPct), comm: comm, staffCost: staffCost, rentFixed: n(b.rentFixed), otherFixed: otherFixed,
+      fixed: fixed, contrib: contrib, targetPct: out.targetPct == null ? '' : out.targetPct };
     return out;
   }
 
