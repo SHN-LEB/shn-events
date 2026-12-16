@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.35.0';
+const APP_VERSION = '1.35.1';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -187,7 +187,9 @@ function setup() {
     try { const ess = openSS_(ev.sheetId); try { addUnitsColumn_(ess, setupCatalogue_()); } catch (e) { Logger.log('Units/Box, ' + ev.name + ': ' + e); }
       try { upgradeSales_(ess, setupCatalogue_()); } catch (e) { Logger.log('Sales Game Family / dates, ' + ev.name + ': ' + e); }
       try { liveAll_(ess); } catch (e) { Logger.log('Live formulas, ' + ev.name + ': ' + e); }
-      try { addLiveColumns_(ess); } catch (e) { Logger.log('Live stock columns, ' + ev.name + ': ' + e); } protectEvent_(ess); formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not lock event ' + ev.name + ': ' + e); }
+      try { addLiveColumns_(ess); } catch (e) { Logger.log('Live stock columns, ' + ev.name + ': ' + e); }
+      try { protectEvent_(ess); } catch (e) { try { protectEvent_(ess); } catch (e2) { Logger.log('Could not lock event ' + ev.name + ': ' + e2); } }
+      formatEventSheet_(ess); addFilters_(ess); } catch (e) { Logger.log('Could not set up event ' + ev.name + ': ' + e); }
     try { writeEventDocs_(ev); } catch (e) { Logger.log('Could not write Info/Break-even for ' + ev.name + ': ' + e); }
     markDone(ev.sheetId); done++;
   });
@@ -4806,8 +4808,11 @@ const OLD_EVENT_PROTECTIONS = ['Filled automatically from the product name', 'Au
   'Column headers used by the app', 'Event ID: do not change', 'Written by the app'];
 function protectEvent_(ss) {
   ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) {
-    const d = String(p.getDescription());
-    if (d.indexOf(PROTECT_TAG) === 0 || OLD_EVENT_PROTECTIONS.indexOf(d) >= 0) p.remove();
+    // v1.35.1: one that was removed meanwhile (another save at the same moment) is skipped, not a stop
+    try {
+      const d = String(p.getDescription());
+      if (d.indexOf(PROTECT_TAG) === 0 || OLD_EVENT_PROTECTIONS.indexOf(d) >= 0) p.remove();
+    } catch (e) { /* already gone */ }
   });
   const written = ['Sales', 'Shifts', 'Cash', 'Counts', 'Days', 'Customers', 'Refills', 'Demos', 'Approvals', 'Sales Tracker'];
   ss.getSheets().forEach(function (sh) {
@@ -4865,15 +4870,16 @@ function lockProtection_(p) {
 /* apply the lock to every protected range already in a sheet */
 function relockSheet_(ss) {
   ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) {
-    const d = String(p.getDescription());
-    if (d.indexOf(HEAD_TAG) === 0) p.setWarningOnly(true);
-    else if (d.indexOf(PROTECT_TAG) === 0) p.setWarningOnly(true);
+    try {
+      const d = String(p.getDescription());
+      if (d.indexOf(HEAD_TAG) === 0 || d.indexOf(PROTECT_TAG) === 0) p.setWarningOnly(true);
+    } catch (e) { /* already gone */ }
   });
 }
 
 function clearAppProtections_(ss) {
   ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) {
-    if (String(p.getDescription()).indexOf(PROTECT_TAG) === 0) p.remove();
+    try { if (String(p.getDescription()).indexOf(PROTECT_TAG) === 0) p.remove(); } catch (e) { /* already gone */ }
   });
 }
 
@@ -4901,7 +4907,7 @@ function protectProject_(ss) {
   colourProject_(ss);
   clearAppProtections_(ss);
   // also drop the header-only protections of v1.12
-  ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) { if (p.getDescription() === 'Written by the app') p.remove(); });
+  ss.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) { try { if (p.getDescription() === 'Written by the app') p.remove(); } catch (e) { /* already gone */ } });
   PROJECT_TABS.forEach(function (t) {
     const sh = ss.getSheetByName(t[0]);
     if (sh) protectHead_(sh.getRange(1, 1, 1, t[1].length));
@@ -5145,7 +5151,7 @@ function beSheetFormulas_(ss, ev, keep) {
     .setNote('Type a number of games: the rows below fill in.');
   sh.hideColumns(7, 2);
   // the yellow cell is free to type in; the rest of the tab warns
-  sh.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) { p.remove(); });
+  sh.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) { try { p.remove(); } catch (e) { /* already gone */ } });
   protectWarn_(sh.getRange(1, 1, MAX_ROWS, 3), 'Written by the portal: change it in the portal');
   if (q > 1) protectWarn_(sh.getRange(1, 4, q - 1, 1), 'Written by the portal: change it in the portal');
   protectWarn_(sh.getRange(q + 1, 4, MAX_ROWS - q, 1), 'Formulas of "Your quantity": type the games in the yellow cell');
