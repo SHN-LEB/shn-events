@@ -2134,7 +2134,15 @@
     function wire(r) {
       Array.prototype.forEach.call(r.querySelectorAll('input'), function (i) {
         i.oninput = function () {
-          if (!i.classList.contains('tr-tank')) { var d = Math.round(n(i.value)); i.value = d ? d.toLocaleString('en-US') : ''; }
+          if (!i.classList.contains('tr-tank')) {
+            // commas on the whole part, decimals kept as typed (12,345.5)
+            var raw = String(i.value).replace(/[^0-9.]/g, ''), dot = raw.indexOf('.');
+            var whole = dot >= 0 ? raw.slice(0, dot) : raw, dec = dot >= 0 ? '.' + raw.slice(dot + 1).replace(/\./g, '').slice(0, 2) : '';
+            var fromEnd = i.value.length - (i.selectionStart == null ? i.value.length : i.selectionStart);
+            i.value = (whole ? Number(whole).toLocaleString('en-US') : (dec ? '0' : '')) + dec;
+            var at = Math.max(0, i.value.length - fromEnd);
+            try { i.setSelectionRange(at, at); } catch (e) { /* */ }
+          }
           calc(r);
         };
       });
