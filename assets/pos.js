@@ -619,6 +619,27 @@
       units: pos.cart.reduce(function (a, l) { return a + l.qty; }, 0), itemDisc: pos.cart.some(function (l) { return l.disc > 0; }) };
   }
 
+  /* v1.34: a discount as % or as $; whichever is typed fills the other. The % is kept exact (4 decimals) so the $ comes out right */
+  function pctText(d) { return d > 0 ? String(Math.round(d * 100) / 100) : ''; }
+  function linkDiscount(pctEl, amtEl, base, onPct) {
+    var from = 'pct';
+    function fromPct() {
+      var d = parseNum(pctEl.value), b = base();
+      amtEl.value = d > 0 && b > 0 ? String(r2(b * d / 100)) : '';
+      onPct(d > 0 ? d : null);
+    }
+    function fromAmt() {
+      var a = parseNum(amtEl.value), b = base();
+      var d = a > 0 && b > 0 ? Math.round(a / b * 1000000) / 10000 : 0;
+      pctEl.value = pctText(d);
+      onPct(d > 0 ? d : null);
+    }
+    pctEl.oninput = function () { pctEl.value = pctEl.value.replace(/[^0-9.]/g, ''); from = 'pct'; fromPct(); };
+    amtEl.oninput = function () { amtEl.value = amtEl.value.replace(/[^0-9.]/g, ''); from = 'amt'; fromAmt(); };
+    return { requery: function () { if (from === 'amt') fromAmt(); else fromPct(); },
+      init: function (d) { var b = base(); amtEl.value = d > 0 && b > 0 ? String(r2(b * d / 100)) : ''; onPct(d > 0 ? d : null); } };
+  }
+
   /* the % button on a checkout line: discount some of the units */
   function openItemDiscount(pos, key) {
     var line = pos.cart.filter(function (l) { return l.key === key; })[0];
@@ -630,8 +651,9 @@
       '<p class="muted" style="margin-top:0">' + S.esc(p.name) + ' · ' + S.money(p.price) + ' each</p>' +
       '<div class="two">' +
       '<div class="field"><label for="idQty">Quantity discounted</label><input class="input money-in" id="idQty" inputmode="numeric" value="' + (editing ? line.qty : 1) + '"></div>' +
-      '<div class="field"><label for="idPct">Discount %</label><input class="input money-in" id="idPct" inputmode="decimal" placeholder="0" value="' + (editing ? line.disc : '') + '"></div>' +
+      '<div class="field"><label for="idPct">Discount %</label><input class="input money-in" id="idPct" inputmode="decimal" placeholder="0" value="' + (editing ? pctText(line.disc) : '') + '"></div>' +
       '</div>' +
+      '<div class="field"><label for="idAmt">or discount amount ($)</label><input class="input money-in" id="idAmt" inputmode="decimal" placeholder="0"></div>' +
       '<div class="field"><label for="idNote">Note (optional)</label><input class="input" id="idNote" placeholder="Notes for the discount" value="' + S.esc(line.note || '') + '"></div>' +
       '<label class="check"><input type="checkbox" id="idRound"' + (line.round !== false ? ' checked' : '') + '> Round down to whole $</label>' +
       '<div class="small muted" id="idPreview"></div>' +
@@ -640,17 +662,20 @@
       '<button class="btn btn-primary" id="idOk">OK</button></div>');
     var $ = function (sel) { return m.el.querySelector(sel); };
     var maxQ = line.qty;
+    var exact = editing ? line.disc : null; // the % worked out from a $ amount, kept exact
+    var qNow = function () { return Math.max(1, Math.min(maxQ, Math.round(parseNum($('#idQty').value)) || 1)); };
+    var link = linkDiscount($('#idPct'), $('#idAmt'), function () { return p.price * qNow(); }, function (v) { exact = v; preview(); });
     function preview() {
-      var q = Math.max(1, Math.min(maxQ, Math.round(parseNum($('#idQty').value)) || 1));
-      var d = parseNum($('#idPct').value);
+      var q = qNow();
+      var d = exact != null ? exact : parseNum($('#idPct').value);
       var t = r2(p.price * q * (1 - d / 100));
       if ($('#idRound').checked && d > 0) t = Math.floor(t);
       $('#idPreview').innerHTML = (d > 0 ? S.esc(q + '× ' + S.money(p.price) + ' → ' + S.money(t)) : '') +
         (d > pos.data.maxDiscountPct ? '<div class="warn-text">Above the ' + S.num(pos.data.maxDiscountPct) + '% max: the manager PIN is asked at Confirm.</div>' : '');
     }
-    ['#idQty', '#idPct'].forEach(function (s2) { $(s2).oninput = preview; });
+    $('#idQty').oninput = function () { link.requery(); };
     $('#idRound').onchange = preview;
-    preview();
+    link.init(exact);
     if ($('#idRemove')) $('#idRemove').onclick = function () {
       line.disc = 0; line.note = ''; line.round = true;
       mergeFullPrice(pos, line.ref);
@@ -658,10 +683,10 @@
     };
     $('#idOk').onclick = function () {
       var q = Math.round(parseNum($('#idQty').value));
-      var d = parseNum($('#idPct').value);
+      var d = exact != null ? exact : parseNum($('#idPct').value);
       var err = '';
       if (!(q >= 1 && q <= maxQ)) err = 'Quantity must be between 1 and ' + maxQ + '.';
-      else if (!(d > 0)) err = 'Enter the discount %.';
+      else if (!(d > 0)) err = 'Enter the discount % or amount.';
       else if (d > 100) err = 'A discount can\'t be more than 100%.';
       if (err) { $('#idErr').innerHTML = '<div class="form-error">' + S.esc(err) + '</div>'; return; }
       var target = line;
@@ -1203,23 +1228,27 @@
     var items = pos.cart.some(function (l) { return l.disc > 0; });
     var m = modal(
       '<div class="pay-head"><h2>Discount on the whole sale</h2><button class="link-btn" data-close>Cancel</button></div>' +
-      '<div class="field"><label for="odPct">Discount %</label><input class="input money-in" id="odPct" inputmode="decimal" placeholder="0" value="' + S.esc(pos.discount) + '"></div>' +
+      '<div class="two"><div class="field"><label for="odPct">Discount %</label><input class="input money-in" id="odPct" inputmode="decimal" placeholder="0" value="' + S.esc(pctText(parseNum(pos.discount))) + '"></div>' +
+      '<div class="field"><label for="odAmt">or amount ($)</label><input class="input money-in" id="odAmt" inputmode="decimal" placeholder="0"></div></div>' +
       '<label class="check"><input type="checkbox" id="odRound"' + (pos.roundOrder !== false ? ' checked' : '') + '> Round the total down to whole $</label>' +
       (items ? '<div class="small warn-text">This replaces the item discounts already on this sale.</div>' : '') +
       '<div class="small muted" id="odPreview"></div><div id="odErr"></div>' +
       '<div class="dialog-actions">' + (had ? '<button class="btn btn-ghost" id="odRemove">Remove discount</button>' : '') + '<button class="btn btn-primary" id="odOk">OK</button></div>');
     var $ = function (sel) { return m.el.querySelector(sel); };
+    var exact = had ? parseNum(pos.discount) : null;
+    var subNow = (function () { var keep = pos.discount; pos.discount = ''; var s0 = 0; pos.cart.forEach(function (l) { s0 += lineTotal(pos, l, true); }); pos.discount = keep; return r2(s0); })();
+    var link = linkDiscount($('#odPct'), $('#odAmt'), function () { return subNow; }, function (v) { exact = v; preview(); });
     function preview() {
       var keep = { d: pos.discount, r: pos.roundOrder };
-      pos.discount = $('#odPct').value.replace(/[^0-9.]/g, ''); pos.roundOrder = $('#odRound').checked;
+      pos.discount = exact > 0 ? String(exact) : ''; pos.roundOrder = $('#odRound').checked;
       var t = totals(pos);
       $('#odPreview').innerHTML = t.disc > 0 ? 'New total: <b>' + S.money(t.total) + '</b>' + (t.disc > pos.data.maxDiscountPct ? '<div class="warn-text">Above the ' + S.num(pos.data.maxDiscountPct) + '% max: the manager PIN is asked at Confirm.</div>' : '') : '';
       pos.discount = keep.d; pos.roundOrder = keep.r;
     }
-    $('#odPct').oninput = preview; $('#odRound').onchange = preview; preview();
+    $('#odRound').onchange = preview; link.init(exact);
     if ($('#odRemove')) $('#odRemove').onclick = function () { pos.discount = ''; m.close(); renderCheckout(pos); };
     $('#odOk').onclick = function () {
-      var d = parseNum($('#odPct').value);
+      var d = exact != null ? exact : parseNum($('#odPct').value);
       if (d > 100) { $('#odErr').innerHTML = '<div class="form-error">A discount can\'t be more than 100%.</div>'; return; }
       pos.discount = d > 0 ? String(d) : '';
       pos.roundOrder = $('#odRound').checked;
@@ -1790,7 +1819,7 @@
     var steps = [
       ['cash', 'Count the cash', d.closing.cash, d.closing.cash ? 'Counted.' : 'Count the drawer.'],
       ['count', 'Count the inventory', d.closing.stock, d.closing.stock ? 'Counted.' : 'Count every game on the stand.'],
-      ['out', 'Clock everyone out', !stillIn.length, !stillIn.length ? 'Nobody is clocked in.' : S.esc(stillIn.join(', ')) + (stillIn.length === 1 ? ' is' : ' are') + ' still clocked in.']
+      ['out', 'Clock everyone out', true, !stillIn.length ? 'Nobody is clocked in.' : S.esc(stillIn.join(', ')) + (stillIn.length === 1 ? ' is' : ' are') + ' clocked out when you close the day.']
     ];
     var skipped = [];
     if (!d.closing.cash) skipped.push('closing cash count');
@@ -1857,12 +1886,13 @@
     root.querySelector('#dayGo').onclick = function () {
       if (!pos.closeBy && !who) { root.querySelector('#dayErr').innerHTML = '<div class="form-error">Tap your name.</div>'; return; }
       var others = stillIn.filter(function (n) { return !last || n !== last.name; });
-      if ((skipped.length || others.length) && !window.confirm((others.length ? others.join(', ') + ' will stay clocked in. ' : '') + (skipped.length ? 'Not done: ' + skipped.join(', ') + '. ' : '') + 'Close the day anyway?')) return;
+      if (skipped.length && !window.confirm('Not done: ' + skipped.join(', ') + '. Close the day anyway?')) return;
       var who2 = pos.closeBy || who, dayNo = d.number, t = new Date().toISOString();
       if (last) clockNow(pos, last.name, 'out', [last.note, 'Clocked out at Close day'].filter(Boolean).join(' | '), t);
+      others.forEach(function (n) { clockNow(pos, n, 'out', 'Clocked out at Close day', t); }); // v1.34: closing the day clocks out everyone still in
       saveDemo(pos, who2, true); sendRefills(pos, who2); drop('shn-countdraft-' + pos.eventId); pos.countState = null; // demo counter + refill requests go with the day, then reset
       enqueue(pos, { qid: 'D' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), type: 'day',
-        day: { action: 'close', day: dayNo, by: who2, notes: (pos.closeNotes || '').trim(), skipped: skipped.concat(others.length ? ['clock-out of ' + others.join(', ')] : []),
+        day: { action: 'close', day: dayNo, by: who2, notes: (pos.closeNotes || '').trim(), skipped: skipped,
           clientTime: t } });
       pos.flow = null; pos.closeBy = ''; pos.closeNotes = ''; pos.lastOut = null;
       go(pos, 'home');

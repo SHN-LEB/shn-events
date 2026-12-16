@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '1.33.0';
+  var APP_VERSION = '1.34.0';
   var API_URL = (window.SHN_CONFIG && window.SHN_CONFIG.API_URL) || '';
   var TOKEN_KEY = 'shn-events-admin';
   var DRAFT_TABS = [
@@ -2241,6 +2241,7 @@
         '<div class="field"><label>Amount USD</label><input class="input" id="exUsd" inputmode="decimal" placeholder="0"></div>' +
         '<div class="field"><label>Amount LBP</label><input class="input" id="exLbp" inputmode="numeric" placeholder="0"></div>' +
         '</div><div id="exErr"></div><button class="btn btn-primary" id="exAdd" type="submit">Add expense</button>' +
+        '<button class="btn btn-ghost" id="exCancel" type="button" hidden style="margin-left:8px">Cancel</button>' +
         '<span class="small muted" style="margin-left:10px">LBP is converted at ' + num(p.fxRate) + ' LBP / $. Staff pay is added to the P&L automatically, don\'t enter it here.</span></form>' +
         transportCard(p.expenses) +
         '<div class="toolbar"><h2 class="section-title" style="margin:6px 0">Expenses · ' + money(L.expenses) + '</h2><button class="btn btn-ghost" id="pnlRefresh">Refresh</button></div>' +
@@ -2248,7 +2249,7 @@
           p.expenses.map(function (e) {
             return '<tr><td>' + esc(fmtDay(e.date, false)) + '</td><td>' + esc(e.type) + '</td><td>' + esc(e.description) + '</td><td class="num">' + (e.usd ? money(e.usd) : '–') + '</td>' +
               '<td class="num">' + (e.lbp ? num(e.lbp) : '–') + '</td><td class="num"><b>' + money(e.total) + '</b></td>' +
-              '<td>' + (e.id ? '<button class="link-btn neg" data-del="' + esc(e.id) + '">Delete</button>' : '<span class="small muted">in sheet</span>') + '</td></tr>';
+              '<td class="nowrap">' + (e.id ? '<button class="link-btn" data-edit="' + esc(e.id) + '">Edit</button> · <button class="link-btn neg" data-del="' + esc(e.id) + '">Delete</button>' : '<span class="small muted">in sheet</span>') + '</td></tr>';
           }).join('') + '</tbody></table></div>' : '<div class="card card-pad muted">No expenses yet.</div>');
     }
     if (tab === 'dashboard') {
@@ -2315,14 +2316,46 @@
       wireTransport(body, ev, function () { state.pnl = null; viewPnl(body, ev, tab); });
       var lb = document.getElementById('exLbp');
       lb.oninput = function () { var n = Math.round(Number(lb.value.replace(/[^0-9]/g, ''))); lb.value = n ? n.toLocaleString('en-US') : ''; };
+      var editId = '';
+      var exCancel = document.getElementById('exCancel');
+      var resetForm = function () {
+        editId = ''; exCancel.hidden = true;
+        document.getElementById('exAdd').textContent = 'Add expense';
+        document.getElementById('exDate').value = todayIso(); document.getElementById('exDesc').value = '';
+        document.getElementById('exUsd').value = ''; lb.value = '';
+        document.getElementById('exType').selectedIndex = 0;
+        document.getElementById('expForm').classList.remove('editing');
+      };
+      exCancel.onclick = resetForm;
+      Array.prototype.forEach.call(body.querySelectorAll('[data-edit]'), function (b) {
+        b.onclick = function () {
+          var x = p.expenses.filter(function (e) { return e.id === b.getAttribute('data-edit'); })[0];
+          if (!x) return;
+          if (x.transport) { var tc = document.getElementById('trCard'); if (tc) tc.scrollIntoView({ behavior: 'smooth', block: 'start' }); toast('Edit transport entries in the Transportation card.'); return; }
+          editId = x.id;
+          var sel = document.getElementById('exType');
+          if (!Array.prototype.some.call(sel.options, function (o) { return o.value === x.type; })) sel.insertAdjacentHTML('beforeend', '<option>' + esc(x.type) + '</option>');
+          sel.value = x.type;
+          document.getElementById('exDate').value = x.date || todayIso();
+          document.getElementById('exDesc').value = x.description || '';
+          document.getElementById('exUsd').value = x.usd ? String(x.usd) : '';
+          lb.value = x.lbp ? Number(x.lbp).toLocaleString('en-US') : '';
+          document.getElementById('exAdd').textContent = 'Save changes';
+          exCancel.hidden = false;
+          var f = document.getElementById('expForm'); f.classList.add('editing');
+          f.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          document.getElementById('exDesc').focus();
+        };
+      });
       document.getElementById('expForm').onsubmit = function (e) {
         e.preventDefault();
         var btn = document.getElementById('exAdd'); btn.disabled = true;
-        api('addExpense', { id: ev.id, expense: {
+        var was = editId;
+        api(was ? 'updateExpense' : 'addExpense', { id: ev.id, expenseId: was || undefined, expense: {
           date: document.getElementById('exDate').value, type: document.getElementById('exType').value,
           description: document.getElementById('exDesc').value, usd: Number(document.getElementById('exUsd').value.replace(/[^0-9.]/g, '')) || 0,
           lbp: Number(lb.value.replace(/[^0-9]/g, '')) || 0 } }).then(function () {
-          toast('Expense added.'); state.pnl = null; viewPnl(body, ev, tab);
+          toast(was ? 'Expense updated.' : 'Expense added.'); state.pnl = null; viewPnl(body, ev, tab);
         }).catch(function (err) { btn.disabled = false; document.getElementById('exErr').innerHTML = '<div class="form-error">' + esc(err.message) + '</div>'; });
       };
       Array.prototype.forEach.call(body.querySelectorAll('[data-del]'), function (b) {

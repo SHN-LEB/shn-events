@@ -9,7 +9,7 @@
  * as a Web app (Execute as: Me, Who has access: Anyone). See README.md.
  */
 
-const APP_VERSION = '1.33.0';
+const APP_VERSION = '1.34.0';
 
 /* Drive folder that holds the master sheet and every event sheet.
    Leave empty to have setup() create a "SHN Events" folder in My Drive. */
@@ -37,7 +37,7 @@ const MASTER_SETTINGS = [
   ['DEFAULT_OPENING_CASH_USD', 0, 'Copied into each new event'],
   ['DEFAULT_OPENING_CASH_LBP', 0, 'Copied into each new event'],
   ['PROJECTS_FOLDER_ID', '1DUsY6XkDkimaCmbLjhFCZb4d7YhHHOjR', 'Drive folder where each promoters project gets its Google Sheet'],
-  ['SHEET_EDITORS', 'ops1.shn@gmail.com', 'Only these Google accounts (comma separated) can edit the locked parts of every sheet. Empty = warnings only. Run setup after changing it.'],
+  ['SHEET_EDITORS', 'ops1.shn@gmail.com', 'Not used anymore (headers are a warning for everyone). To give someone access, share the events folder with them in Google Drive.'],
   ['MANAGER_PIN', '1234', 'Manager PIN for big returns and discounts above the max. Copied into each new event (changeable there). Change it now'],
   ['RETURN_APPROVAL_USD', 51, 'Returns above this amount (USD) need the manager PIN'],
   ['COMMISSION_THRESHOLD', 30, 'Price (USD) from which the higher commission applies. Copied into each new event'],
@@ -2968,9 +2968,11 @@ function eventReport_(id) {
       if (ms < 0 && cout.slice(0, 10) === cin.slice(0, 10)) ms += 86400000;
       hours = Math.max(0, Math.round(ms / 36000) / 100);
     }
-    d.shifts.push({ in: cin ? cin.slice(11) : String(r[2]).slice(11), out: cout ? cout.slice(11) : String(r[3]).slice(11), hours: hours, row: i + 2, auto: /Auto clock-out/.test(String(r[5] || '')) });
+    const auto = stillAuto_(ev, r, cin, cout);
+    d.shifts.push({ in: cin ? cin.slice(11) : String(r[2]).slice(11), out: cout ? cout.slice(11) : String(r[3]).slice(11), hours: hours, row: i + 2, auto: auto });
     d.hours = round2_(d.hours + hours);
-    if (String(r[5]).trim()) d.notes.push(String(r[5]));
+    const note = auto ? String(r[5] || '') : noAutoNote_(r[5]);
+    if (note.trim()) d.notes.push(note);
     if (String(r[2]).trim() && !String(r[3]).trim()) d.open = true;
   });
   Object.keys(comm).forEach(function (k) {
@@ -3303,10 +3305,27 @@ function shiftCutoff_(ev, startStamp) {
   }
   return new Date(base.getTime() + AUTO_CLOSE_HOURS * 3600000);
 }
+/* v1.34: a shift is still "auto, please check" only while its clock-out is the automatic time; once someone fixes it, the flag goes */
+const AUTO_NOTE = 'Auto clock-out, please check';
+function stillAuto_(ev, r, cin, cout) {
+  if (!/Auto clock-out/.test(String(r[5] || ''))) return false;
+  if (!cin || !cout) return !!cout;
+  try { return Utilities.formatDate(shiftCutoff_(ev, cin), tz_(), 'yyyy-MM-dd HH:mm') === cout; } catch (e) { return true; }
+}
+function noAutoNote_(v) {
+  return String(v || '').split(' | ').filter(function (x) { return !/^Auto clock-out/.test(x.trim()); }).join(' | ');
+}
 function autoClockOut_(id, ev, ss, now) {
   const sh = ss.getSheetByName('Shifts');
   if (!sh) return 0;
   const rows = sh.getDataRange().getValues();
+  // fixed by hand since: take the note off
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!/Auto clock-out/.test(String(r[5] || ''))) continue;
+    const dt = dateStr_(r[0]), cin = shiftStamp_(r[2], dt), cout = shiftStamp_(r[3], dt);
+    if (cout && !stillAuto_(ev, r, cin, cout)) { sh.getRange(i + 1, 6).setValue(noAutoNote_(r[5])); r[5] = noAutoNote_(r[5]); }
+  }
   const last = {};
   for (let i = 1; i < rows.length; i++) { const n = String(rows[i][1] || '').trim(); if (n) last[n] = i; }
   let n = 0, latest = null;
@@ -3318,15 +3337,23 @@ function autoClockOut_(id, ev, ss, now) {
     const stamp = Utilities.formatDate(cut, tz_(), 'yyyy-MM-dd HH:mm');
     const start = Number(parseStamp_(String(r[2]).slice(0, 16)));
     const hours = round2_(Math.max(0, (cut.getTime() - start) / 3600000));
-    sh.getRange(i + 1, 4, 1, 3).setValues([[stamp, hours, [String(r[5] || ''), 'Auto clock-out, please check'].filter(Boolean).join(' | ')]]);
+    sh.getRange(i + 1, 4, 1, 3).setValues([[stamp, hours, [String(r[5] || ''), AUTO_NOTE].filter(Boolean).join(' | ')]]);
     n++;
     if (!latest || cut > latest) latest = cut;
   });
+  const day = dayState_(ss);
   if (n) {
-    const day = dayState_(ss);
     if (day.open && !openShifts_(ss).length) {
       closeDay_(id, ss, day, Utilities.formatDate(latest, tz_(), 'yyyy-MM-dd HH:mm'), 'Closed automatically',
-        'Someone did not clock out: clocked out and closed automatically ' + AUTO_CLOSE_HOURS + ' hours after closing time.', ['closed automatically']);
+        'Someone did not clock out: clocked out and closed automatically ' + AUTO_CLOSE_HOURS + ' hours after closing time. Please check.', ['closed automatically']);
+    }
+  } else if (day.open && day.openedAt && !openShifts_(ss).length) {
+    // v1.34: everyone clocked out but nobody closed the day: close it 6 hours after closing time
+    const opened = shiftStamp_(day.openedAt, '');
+    const cut = opened ? shiftCutoff_(ev, opened) : null;
+    if (cut && now >= cut) {
+      closeDay_(id, ss, day, Utilities.formatDate(cut, tz_(), 'yyyy-MM-dd HH:mm'), 'Closed automatically',
+        'Nobody closed the day: closed automatically ' + AUTO_CLOSE_HOURS + ' hours after closing time. Please check.', ['closed automatically']);
     }
   }
   return n;
@@ -4779,7 +4806,8 @@ function writeDocTab_(ss, name, index, rows) {
   if (fresh) sh = ss.insertSheet(name, index);
   const w = 4;
   rows = rows.map(function (r) { r = r.slice(0, w); while (r.length < w) r.push(''); return r.map(function (v) { return v == null ? '' : String(v); }); });
-  sh.clear();
+  // v1.34: only the portal's block (A–D); anything people keep to the right stays
+  sh.getRange(1, 1, Math.max(sh.getMaxRows(), rows.length), w).clear({ contentsOnly: true, formatOnly: true });
   sh.getRange(1, 1, rows.length, w).setNumberFormat('@').setValues(rows).setVerticalAlignment('top').setWrap(true);
   rows.forEach(function (r, i) {
     if (r[0] && r[0].charAt(0) === '#') {

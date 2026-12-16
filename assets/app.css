@@ -1212,3 +1212,5 @@ button.day-banner.count-draft { display: block; width: 100%; text-align: left; b
 .tbl.be-tbl th { font-size: 12px; white-space: normal; }
 .tbl.be-tbl td:first-child { white-space: normal; min-width: 110px; }
 .fam-more summary { cursor: pointer; margin: 6px 0; }
+.exp-form.editing { box-shadow: 0 0 0 2px var(--accent); }
+td.nowrap { white-space: nowrap; }
