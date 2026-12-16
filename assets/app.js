@@ -2110,8 +2110,8 @@
     var v = function (x) { return x ? Number(x).toLocaleString('en-US') : ''; };
     return '<div class="tr-row" data-xid="' + esc((e && e.id) || '') + '" data-date="' + esc((e && e.date) || '') + '">' +
       '<div class="field"><label>Fuel tank price (20 L)</label><input class="input tr-tank" inputmode="decimal" placeholder="$" value="' + v(t.tank) + '"></div>' +
-      '<div class="field"><label>Km per tank</label><input class="input tr-kmt" inputmode="numeric" placeholder="km" value="' + v(t.kmTank) + '"></div>' +
-      '<div class="field"><label>Km driven</label><input class="input tr-km" inputmode="numeric" placeholder="km" value="' + v(t.km) + '"></div>' +
+      '<div class="field"><label>Km per tank</label><input class="input tr-kmt" inputmode="decimal" placeholder="km" value="' + v(t.kmTank) + '"></div>' +
+      '<div class="field"><label>Km driven</label><input class="input tr-km" inputmode="decimal" placeholder="km" value="' + v(t.km) + '"></div>' +
       '<div class="tr-total"><span class="small muted">Total</span><b class="tr-sum">–</b></div>' +
       '<div class="tr-act"><button class="btn btn-primary btn-sm tr-save" type="button">' + (e ? 'Save' : 'Add') + '</button>' +
       (e ? '<button class="link-btn neg tr-del" type="button">Remove</button>' : '') + '</div></div>';
