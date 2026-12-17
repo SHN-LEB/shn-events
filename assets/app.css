@@ -1217,3 +1217,9 @@ td.nowrap { white-space: nowrap; }
 .stock-tabs { display: flex; gap: 6px; margin: 0 0 12px; background: var(--surface-2, #eef1f6); padding: 4px; border-radius: 12px; }
 .stock-tab { flex: 1; border: 0; background: transparent; padding: 10px 8px; border-radius: 9px; font: inherit; font-weight: 600; color: var(--muted, #667); cursor: pointer; }
 .stock-tab.active { background: #fff; color: var(--text, #111); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.purpose-btns { display: grid; gap: 10px; }
+.btn-black { background: #111; color: #fff; border-color: #111; }
+.btn-grey { background: #e6e8ec; color: #444; border-color: #e6e8ec; }
+.purpose-btns .btn-big span { display: block; font-size: 12px; font-weight: 400; opacity: .75; margin-top: 2px; }
+.co-btns.purpose-btns { display: grid; grid-template-columns: 1fr; }
+.co-btns.purpose-btns .btn { width: 100%; flex-direction: column; align-items: center; white-space: normal; }

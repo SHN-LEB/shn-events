@@ -2032,9 +2032,20 @@
   function purposeHtml(pos, current, kind) {
     if (pos.flow === 'closing') return '<div class="purpose"><span class="pill pill-upcoming">Closing count</span> <span class="small muted">Part of closing the day</span></div>';
     if (isOpeningCount(pos, kind)) return '<div class="purpose"><span class="pill pill-upcoming">Opening count</span> <span class="small muted">First count of the day</span></div>';
-    return '<div class="seg seg2" id="purposeSeg">' + [['Spot', 'Spot check'], ['Closing', 'Closing count']].map(function (x) {
-      return '<button data-purpose="' + x[0] + '" class="' + (current === x[0] ? 'active' : '') + '">' + x[1] + '</button>';
-    }).join('') + '</div>';
+    // v1.35: no tabs; Submit asks whether it is the closing count or a spot check
+    return '<div class="purpose small muted">When you submit, you say if it is the <b>closing count</b> or a spot check.</div>';
+  }
+  /* v1.35: after the opening, a count is the closing one (black, the usual) or a spot check (grey) */
+  function needsPurpose(pos, kind) { return pos.flow !== 'closing' && !isOpeningCount(pos, kind); }
+  function askPurpose(title, extra, done) {
+    var m = modal('<div class="pay-head"><h2>' + title + '</h2></div>' + (extra || '') +
+      '<p>Which count is this?</p>' +
+      '<div class="co-btns purpose-btns"><button class="btn btn-black btn-big" data-p="Closing">Closing count<span>End of the day</span></button>' +
+      '<button class="btn btn-grey btn-big" data-p="Spot">Spot check<span>A check during the day</span></button>' +
+      '<button class="btn btn-ghost" data-close>Cancel</button></div>');
+    Array.prototype.forEach.call(m.el.querySelectorAll('[data-p]'), function (b) {
+      b.onclick = function () { m.close(); done(b.getAttribute('data-p')); };
+    });
   }
   function purposeOf(pos, chosen, kind) { return pos.flow === 'closing' ? 'Closing' : isOpeningCount(pos, kind) ? 'Opening' : (chosen || 'Spot'); }
   function wirePurpose(root, st) {
@@ -2398,6 +2409,10 @@
       var err = !lines.length ? 'Enter at least one quantity.' : !st.by.length ? 'Tap who counted.' : '';
       if (err) { root.querySelector('#countErr').innerHTML = '<div class="form-error">' + S.esc(err) + '</div>'; return; }
       var nb = blanks().length;
+      if (needsPurpose(pos, 'stock')) {
+        return askPurpose('Submit stock count', '<p>The count is sent to the office and all the boxes are emptied.' + (nb ? ' <b>' + nb + (nb === 1 ? ' blank game counts' : ' blank games count') + ' as 0.</b>' : '') + '</p>',
+          function (pu) { st.purpose = pu; submit(lines); });
+      }
       var m = modal('<div class="pay-head"><h2>Submit stock count now?</h2></div>' +
         '<p>The count is sent to the office and all the boxes are emptied.' + (nb ? ' <b>' + nb + (nb === 1 ? ' blank game counts' : ' blank games count') + ' as 0.</b>' : '') + '</p>' +
         '<div class="co-btns"><button class="btn btn-accent btn-big" data-go="1">Submit</button><button class="btn btn-ghost btn-big" data-close>Cancel</button></div>');
@@ -2476,6 +2491,10 @@
     root.querySelector('#cashSave').onclick = function () {
       if (!st.by) { root.querySelector('#cashErr').innerHTML = '<div class="form-error">Pick who counted.</div>'; return; }
       root.querySelector('#cashErr').innerHTML = '';
+      if (needsPurpose(pos, 'cash')) return askPurpose('Save cash count', '', function (pu) { st.purpose = pu; saveCash(); });
+      saveCash();
+    };
+    function saveCash() {
       var t = totals2();
       var exp = expectedNow(pos);
       var du = r2(t.usd - exp.usd), dl = t.lbp - exp.lbp;
@@ -2490,7 +2509,7 @@
       root.querySelector('#cashSave').textContent = 'Saved. Back to home';
       root.querySelector('#cashSave').textContent = pos.flow === 'closing' ? 'Saved. Back to Close day' : 'Saved. Back to home';
       root.querySelector('#cashSave').onclick = function () { pos.cashState = null; backFromStep(pos); };
-    };
+    }
   }
 
   /* handover: cash taken out of the drawer (to the manager) or added to it (from the manager) */
