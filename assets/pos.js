@@ -2033,7 +2033,7 @@
     if (pos.flow === 'closing') return '<div class="purpose"><span class="pill pill-upcoming">Closing count</span> <span class="small muted">Part of closing the day</span></div>';
     if (isOpeningCount(pos, kind)) return '<div class="purpose"><span class="pill pill-upcoming">Opening count</span> <span class="small muted">First count of the day</span></div>';
     // v1.35: no tabs; Submit asks whether it is the closing count or a spot check
-    return '<div class="purpose small muted">When you submit, you say if it is the <b>closing count</b> or a spot check.</div>';
+    return '';
   }
   /* v1.35: after the opening, a count is the closing one (black, the usual) or a spot check (grey) */
   function needsPurpose(pos, kind) { return pos.flow !== 'closing' && !isOpeningCount(pos, kind); }
@@ -2202,7 +2202,7 @@
       '<div class="count-tools">' + (flags ? '<button class="link-btn" id="ctAll">' + (st.showAll ? 'Show only the games to recount' : 'Show all games') + '</button>' : '') +
       '<button class="link-btn" id="ctZero">Fill blanks with 0</button></div></section>' +
       banner +
-      '<section class="co-card"><table class="count-tbl"><thead><tr><th>Product</th><th>Stock</th><th>Demo</th><th>Refill</th></tr></thead><tbody>' +
+      '<section class="co-card"><table class="count-tbl"><thead><tr><th>Product</th><th>Stock</th><th>Demo</th><th>Ask for<br>refill</th></tr></thead><tbody>' +
       prods.map(function (p, i) {
         var v = st.values[p.ref] || {}, f = flags && flags[p.ref];
         var hide = filtering && !f;
@@ -2220,7 +2220,7 @@
           '<td>' + (p.demo ? box('d', v.d, true) : '<span class="muted small">–</span>') + '</td>' +
           '<td><input class="input ct-in rf" data-rf="' + S.esc(p.ref) + '" inputmode="numeric" enterkeyhint="next" value="' + S.esc(rq ? rq : '') + '" aria-label="Refill quantity"></td></tr>';
       }).join('') + '</tbody></table>' +
-      '<p class="small muted" style="margin:8px 0 0">Stock: the boxes you count on the stand (not the demo units). Refill: how many more you need, sent to your manager when the day is closed.</p></section>' +
+      '<p class="small muted" style="margin:8px 0 0">Stock: the boxes you count on the stand (not the demo units). Ask for refill: how many more you need (not what you received), sent to your manager when the day is closed.</p></section>' +
       '<section class="co-card"><h3>Counted by <span class="req">required</span></h3><div id="countWho">' + multiPicker(pos, st.by, 'countNames') + '</div></section>' +
       '<div id="countErr"></div>' +
       (revealed ? '' : '<button class="btn btn-accent btn-big btn-block" id="countCheck">' + (flags ? 'Check again' : 'Check for variances') + '</button>') +

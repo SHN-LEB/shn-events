@@ -1223,3 +1223,4 @@ td.nowrap { white-space: nowrap; }
 .purpose-btns .btn-big span { display: block; font-size: 12px; font-weight: 400; opacity: .75; margin-top: 2px; }
 .co-btns.purpose-btns { display: grid; grid-template-columns: 1fr; }
 .co-btns.purpose-btns .btn { width: 100%; flex-direction: column; align-items: center; white-space: normal; }
+.count-tbl thead th { vertical-align: middle; line-height: 1.15; }
