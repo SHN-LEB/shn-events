@@ -1729,6 +1729,7 @@
       (pos.flow ? '' : dayBanner(pos));
   }
   function wireTop(pos, root) {
+    wireStockTabs(pos, root);
     Array.prototype.forEach.call(root.querySelectorAll('[data-home]'), function (b) { b.onclick = function () { backFromStep(pos); }; });
     wireBanner(pos, root);
   }
@@ -1979,10 +1980,9 @@
       '<div class="home-grid">' +
       [['pos', 'POS', 'Sell, checkout, returns'],
         ['demo', 'Demo counter', demoN.total || demoN.customers ? demoN.total + ' plays · ' + demoN.customers + ' activated' : 'Games played at the stand'],
-        ['clock', 'Clock in / out', 'Start and end your shift'], ['count', 'Stock count', 'Count, request a refill'],
-        ['moves', 'Stock in / out', 'Stock received or taken away'],
+        ['clock', 'Clock in / out', 'Start and end your shift'], ['count', 'Stock', 'Count, refills, stock received / sent'],
         ['cash', 'Cash count', 'Count the drawer, handovers'], ['customers', 'Customers', 'Save a customer contact']].map(function (b) {
-        return '<button class="home-box' + (b[0] === 'customers' ? ' wide' : '') + '" data-go="' + b[0] + '">' + ICONS[b[0]] + '<b>' + b[1] + '</b><span>' + S.esc(b[2]) + '</span></button>';
+        return '<button class="home-box" data-go="' + b[0] + '">' + ICONS[b[0]] + '<b>' + b[1] + '</b><span>' + S.esc(b[2]) + '</span></button>';
       }).join('') + '</div>' +
       '<div class="home-foot"><span id="posSync"></span></div></div>';
     Array.prototype.forEach.call(root.querySelectorAll('[data-go]'), function (b) {
@@ -2058,7 +2058,7 @@
     var hits = q ? pos.data.products.filter(function (p) {
       return p.name.toLowerCase().indexOf(q) >= 0 || String(p.ref).toLowerCase().indexOf(q) >= 0 || (p.barcodes || []).some(function (b) { return normCode(b) === normCode(q); });
     }).slice(0, 8) : [];
-    root.innerHTML = '<div class="co mv-page">' + pageTop(pos, 'Stock in / out') +
+    root.innerHTML = '<div class="co mv-page">' + pageTop(pos, 'Stock') + stockTabs(pos, 'moves') +
       '<section class="co-card"><div class="seg seg2" style="margin-bottom:0"><button class="' + (st.kind === 'in' ? 'active' : '') + '" data-kind="in">Received</button><button class="' + (st.kind === 'out' ? 'active' : '') + '" data-kind="out">Taken away</button></div>' +
       '<p class="small muted" style="margin:8px 0 0">' + (st.kind === 'in' ? 'Games that arrived at the stand (a refill). They are added to the stock.' : 'Games that left the stand (sent back to the office or another event). They are taken off the stock.') + '</p>' +
       '<div class="search-wrap ct-search"><input class="input" id="mvSearch" type="search" placeholder="Search a game, ref code or barcode" value="' + S.esc(pos.mvQuery || '') + '" autocomplete="off" enterkeyhint="search">' +
@@ -2131,6 +2131,19 @@
       (names.length ? '<div class="small muted" style="margin-top:6px">' + (hint || 'Tap everyone who counted.') + '</div>' : '<div class="small muted" style="margin-top:6px">Nobody is clocked in yet.</div>');
   }
 
+  /* v1.35: one Stock box on the home screen, two tabs (not during Close day, which goes straight to the count) */
+  function stockTabs(pos, on) {
+    if (pos.flow === 'closing') return '';
+    return '<div class="stock-tabs" role="tablist">' + [['count', 'Count'], ['moves', 'Received / sent']].map(function (t) {
+      return '<button class="stock-tab' + (t[0] === on ? ' active' : '') + '" role="tab" data-stab="' + t[0] + '">' + t[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function wireStockTabs(pos, root) {
+    Array.prototype.forEach.call(root.querySelectorAll('[data-stab]'), function (b) {
+      b.onclick = function () { if (!b.classList.contains('active')) go(pos, b.getAttribute('data-stab')); };
+    });
+  }
+
   /* Stock count. Blind: no expected numbers while counting. "Check for variances" filters to the games that don't match
      (red border on the box that's off, no amounts), up to 3 times; after the 3rd check the differences show, those boxes lock
      and a note can be written. The first count and the final count are both saved. The count never changes the system stock. */
@@ -2162,7 +2175,7 @@
             : 'Count ' + (nFlag === 1 ? 'it' : 'them') + ' again (red box), then press Check again. Check ' + st.checks + ' of ' + MAX_CHECKS + '.') + '</div>'
         : '<div class="ct-banner ok"><b>✓ Everything matches.</b> Submit the count.</div>';
     }
-    root.innerHTML = '<div class="co count-page">' + pageTop(pos, 'Stock count') +
+    root.innerHTML = '<div class="co count-page">' + pageTop(pos, pos.flow === 'closing' ? 'Stock count' : 'Stock') + stockTabs(pos, 'count') +
       '<section class="co-card">' + purposeHtml(pos, st.purpose, 'stock') +
       '<div class="search-wrap ct-search"><input class="input" id="ctSearch" type="search" placeholder="Search a game, ref code or barcode" value="' + S.esc(pos.ctQuery || '') + '" autocomplete="off" enterkeyhint="search">' +
       '<button class="scan-btn" id="countScan" type="button" aria-label="Scan to count" title="Scan to count">' + ICONS.scan + '</button></div>' +
